@@ -67,7 +67,7 @@ const DATASETS = [
         name: "workersInvocationsAdaptive",
         fields: "sum { requests }",
         limit: 1,
-        metrics: [["workers", "Workers 请求", 100_000]],
+        metrics: [["workers", "Workers requests", 100_000]],
         values: rows => [total(rows, "requests")],
     },
     {
@@ -75,10 +75,10 @@ const DATASETS = [
         fields: "dimensions { actionType } sum { requests }",
         limit: 1_000,
         metrics: [
-            ["kv_read", "KV 读取", 100_000],
-            ["kv_write", "KV 写入", 1_000],
-            ["kv_delete", "KV 删除", 1_000],
-            ["kv_list", "KV 列表", 1_000],
+            ["kv_read", "KV reads", 100_000],
+            ["kv_write", "KV writes", 1_000],
+            ["kv_delete", "KV deletes", 1_000],
+            ["kv_list", "KV list operations", 1_000],
         ],
         values: kvUsage,
     },
@@ -87,8 +87,8 @@ const DATASETS = [
         fields: "sum { rowsRead rowsWritten }",
         limit: 1,
         metrics: [
-            ["d1_read", "D1 读取行", 5_000_000],
-            ["d1_write", "D1 写入行", 100_000],
+            ["d1_read", "D1 rows read", 5_000_000],
+            ["d1_write", "D1 rows written", 100_000],
         ],
         values: rows => [total(rows, "rowsRead"), total(rows, "rowsWritten")],
     },
@@ -109,8 +109,8 @@ const DATASETS = [
         limit: 10_000,
         monthly: true,
         metrics: [
-            ["r2_storage", "R2 存储估算", 10, "GB-month"],
-            ["r2_peak", "R2 月内存储峰值", null, "GB"],
+            ["r2_storage", "R2 storage estimate", 10, "GB-month"],
+            ["r2_peak", "R2 monthly storage peak", null, "GB"],
         ],
         values: r2Storage,
     },
@@ -150,7 +150,7 @@ async function queryDataset(env, {name, fields, limit}, start, end) {
 
 export async function fetchUsage(env, scheduledTime) {
     if (!env.CF_ACCOUNT_ID || !env.CF_API_TOKEN) {
-        throw new Error("请配置 CF_ACCOUNT_ID 和 CF_API_TOKEN");
+        throw new Error("Configure CF_ACCOUNT_ID and CF_API_TOKEN");
     }
 
     // A UTC midnight run closes the ending day (and month, if applicable).

@@ -1,48 +1,60 @@
 # Flare Guard
 
-Flare Guard 是一个定时 Cloudflare Worker，用飞书群机器人或 Telegram Bot 推送免费额度日报与高用量告警。
+Flare Guard is a Cloudflare Worker that sends free-tier usage reports and high-usage alerts to Feishu or Telegram.
 
-| 周期 | 统计项目 |
+| Period | Metrics |
 | --- | --- |
-| UTC 日 | Workers 请求、KV 读取 / 写入 / 删除 / 列表、D1 读取 / 写入行数 |
-| UTC 月 | R2 Standard 存储估算与月内峰值、Class A / Class B 操作 |
+| UTC day | Workers requests, KV read/write/delete/list operations, and D1 rows read and written |
+| UTC month | R2 Standard storage estimate, monthly storage peak, and Class A and Class B operations |
 
-每天北京时间 **07:50**（UTC 23:50）发送完整日报。每小时整点检查额度，任一统计项达到 **80%** 时发送告警。UTC 午夜的检查使用刚结束的一日，月初午夜也检查刚结束的一月。日报会标记采集失败的指标，其余指标仍可正常统计和告警。
+The Worker checks usage on the hour and sends an alert when any metric reaches **80%**. The daily report is sent at **23:00 UTC** (**07:00 the next day in UTC+8**). The daily report and the alert check share a single set of Analytics queries at that hour. The midnight check uses the UTC day that just ended and, on the first day of a month, the month that just ended. Reports mark failed datasets as unavailable.
 
-日报和巡检共用一条 Cron 触发器，每小时第 0 分钟进行巡检，UTC 23:50 发日报。其他时间的第 50 分钟会直接退出。
+R2 Standard includes **10 GB-month** of storage per month. Flare Guard adds the daily peaks of the Standard buckets and divides the cumulative total by 30 days. It also reports the largest combined daily peak in GB. Bucket peaks can occur at different times, and Analytics data can be sampled or delayed. Use the Cloudflare bill for billing totals. [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [R2 metrics and analytics](https://developers.cloudflare.com/r2/platform/metrics-analytics/)
 
-R2 的免费存储额度是 **10 GB-month**。Worker 将每天各 Standard 桶的峰值相加，再按 30 天折算本月累计使用量。日报另列月内最高的单日桶峰值之和（GB）。桶峰值可能来自不同时间点，Analytics 数据也可能存在采样和延迟，余量以 Cloudflare 账单为准。[R2 计费](https://developers.cloudflare.com/r2/pricing/) · [R2 Analytics](https://developers.cloudflare.com/r2/platform/metrics-analytics/)
+## Deploy with GitHub Actions
 
-## GitHub Actions 自动部署
+The workflow runs the tests and a Wrangler dry run on pull requests and branch pushes. A successful run on `main` deploys `flare-guard`. Set these GitHub Actions secrets in the repository.
 
-`.github/workflows/ci.yml` 在 PR 和分支更新时运行测试及 Wrangler dry-run。`main` 更新且测试通过后，工作流部署 `flare-guard`。在仓库的 GitHub Actions Secrets 中配置：
-
-| Secret | 值 |
+| Secret | Value |
 | --- | --- |
-| `CLOUDFLARE_ACCOUNT_ID` | 目标 Cloudflare 账号 ID |
-| `CLOUDFLARE_API_TOKEN` | 该账号的 Workers 部署令牌，有 Workers Scripts 写入、账号读取权限 |
+| `CLOUDFLARE_ACCOUNT_ID` | The target Cloudflare account ID |
+| `CLOUDFLARE_API_TOKEN` | A deployment token scoped to that account, with Workers Scripts Write and Account Settings Read permissions |
 
-账号 ID 也由工作流写入 Worker 的 `CF_ACCOUNT_ID` 变量。部署令牌仅供 GitHub Actions 使用。[Cloudflare GitHub Actions 文档](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
+The workflow passes the account ID to the Worker as `CF_ACCOUNT_ID`. [Cloudflare's GitHub Actions guide](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
 
-### Worker 运行凭证
+### Configure Worker secrets
 
-首次部署创建 Worker 后，在 Cloudflare 的 Worker Secrets 中配置以下值。分析令牌需要目标账号的 **Account Analytics Read** 权限。飞书和 Telegram 可以任选其一，也可以同时使用。
+After the first deployment, add these secrets to the `flare-guard` Worker under **Settings → Variables and Secrets**. Set at least one notification channel. Set both Telegram fields if using Telegram.
 
-| 变量 | 用途 |
+| Secret | Value |
 | --- | --- |
-| `CF_API_TOKEN` | Cloudflare Analytics 只读令牌 |
-| `FEISHU_WEBHOOK` | 飞书群自定义机器人 Webhook。用关键词校验时可填 `Cloudflare` |
-| `TG_BOT_TOKEN` 和 `TG_CHAT_ID` | Telegram Bot 凭证和目标聊天，两项同时配置 |
+| `CF_API_TOKEN` | A token with Account Analytics Read on the target account |
+| `FEISHU_WEBHOOK` | A Feishu group bot webhook. If the bot uses keyword validation, use `Cloudflare` |
+| `TG_BOT_TOKEN` | A Telegram bot token |
+| `TG_CHAT_ID` | The destination Telegram chat ID |
+| `MANUAL_TRIGGER_TOKEN` | A dedicated random token for the manual API. Generate one with `openssl rand -hex 32` |
 
-配置 Secret 时可以使用 `npx wrangler secret put CF_API_TOKEN`，渠道变量使用相同命令。Worker 只处理定时触发，未启用公开访问地址。
+You can also add a secret with `npx wrangler secret put <NAME>`. [Cloudflare Worker secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-### 可选告警去重
+## Send a report on demand
 
-创建一个 KV namespace，把 ID 填入 `wrangler.toml` 的 `ALERT_KV` 绑定。常规告警按指标、UTC 周期和渠道各发一次。发送成功后才记录状态，失败的渠道可在下一小时重试。KV 采用最终一致性，并发触发时仍可能重复推送。未绑定 KV 时，每个仍达到阈值的小时都会提醒。日报独立发送。
+Send a `POST` request to `/api/v1/check` with `Authorization: Bearer <MANUAL_TRIGGER_TOKEN>` and an empty body. The Worker fetches one usage snapshot and sends one report to each configured channel regardless of the alert threshold. A successful response is `{"status":"sent"}`. Scheduled alert deduplication applies to scheduled alerts only. Use the deployed Worker URL shown in the Cloudflare dashboard. The request and response contract is in [openapi.yaml](openapi.yaml).
 
-## 本地验证
+```fish
+read -sP 'Manual trigger token: ' manual_trigger_token
+printf 'Authorization: Bearer %s\n' "$manual_trigger_token" \
+    | curl --fail-with-body --request POST --header @- \
+        'https://flare-guard.YOUR-SUBDOMAIN.workers.dev/api/v1/check'
+set -e manual_trigger_token
+```
 
-需要 Node.js 22.12 或更新版本。单元测试不会访问 Cloudflare 或发送实际消息。
+### Optional alert deduplication
+
+Create a KV namespace and set its ID under `ALERT_KV` in `wrangler.toml`. After a successful delivery, the Worker records the alert by metric, UTC period, and channel. A failed channel can retry the following hour. KV is eventually consistent, so overlapping runs may deliver duplicates. Without KV, an alert can repeat each hour while a metric meets the threshold. Daily reports still run on schedule.
+
+## Test locally
+
+Use Node.js 22.12 or later. Unit tests mock Analytics and notification providers.
 
 ```sh
 npm ci
@@ -50,11 +62,11 @@ npm test
 npm run check
 ```
 
-如果要手动触发定时任务，复制 `.dev.vars.example` 为 `.dev.vars`，填写账号、分析令牌和接收渠道。启动 `npm run dev` 后，在另一个终端触发。手动触发会查询实际 Analytics，并按当前额度向已配置渠道发送消息。
+For a live local check, copy `.dev.vars.example` to `.dev.vars`, add the Cloudflare account ID, the Analytics token, and your channel settings. Add `MANUAL_TRIGGER_TOKEN` to test the manual API. Run `npm run dev` and use `http://localhost:8787/api/v1/check` in the example above. To invoke the scheduled handler, use the commands below. These requests query Analytics and may send real notifications.
 
 ```fish
 set hourly_time (node -p 'new Date().setUTCMinutes(0, 0, 0)')
-set daily_time (node -p 'const now = Date.now(); const t = new Date(now).setUTCHours(23, 50, 0, 0); t > now ? t - 86400000 : t')
-curl -G --data-urlencode 'cron=0,50 * * * *' --data-urlencode "time=$hourly_time" 'http://localhost:8787/cdn-cgi/local/scheduled'
-curl -G --data-urlencode 'cron=0,50 * * * *' --data-urlencode "time=$daily_time" 'http://localhost:8787/cdn-cgi/local/scheduled'
+set daily_time (node -p 'const now = Date.now(); const t = new Date(now).setUTCHours(23, 0, 0, 0); t > now ? t - 86400000 : t')
+curl -G --data-urlencode 'cron=0 * * * *' --data-urlencode "time=$hourly_time" 'http://localhost:8787/cdn-cgi/local/scheduled'
+curl -G --data-urlencode 'cron=0 * * * *' --data-urlencode "time=$daily_time" 'http://localhost:8787/cdn-cgi/local/scheduled'
 ```

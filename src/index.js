@@ -1,7 +1,10 @@
+import {createHash, timingSafeEqual} from "node:crypto";
 import {fetchUsage} from "./analytics.js";
 import {deliver, getChannels} from "./notifications.js";
 
-const CRON = "0,50 * * * *";
+const CRON = "0 * * * *";
+const DAILY_REPORT_HOUR_UTC = 23;
+const MANUAL_CHECK_PATH = "/api/v1/check";
 const ALERT_PERCENT = 80;
 const SECONDS_PER_DAY = 86_400;
 const COUNTS = new Intl.NumberFormat("en-US");
@@ -12,22 +15,22 @@ function isHigh({used, limit}) {
 
 function formatMetric(metric) {
     const {label, used, limit, unit} = metric;
-    if (used === null) return `${label}：不可用`;
+    if (used === null) return `${label}: unavailable`;
     const quantity = value => unit ? `${value.toFixed(3)} ${unit}` : COUNTS.format(value);
-    if (limit === null) return `${label}：${quantity(used)}`;
+    if (limit === null) return `${label}: ${quantity(used)}`;
     const flag = isHigh(metric) ? "⚠️ " : "";
     const remaining = Math.max(0, limit - used);
-    return `${flag}${label}：已用 ${quantity(used)} / 剩余 ${quantity(remaining)} / 额度 ${quantity(limit)} (${(used / limit * 100).toFixed(1)}%)`;
+    return `${flag}${label}: Used ${quantity(used)} / Remaining ${quantity(remaining)} / Limit ${quantity(limit)} (${(used / limit * 100).toFixed(1)}%)`;
 }
 
-function dailyReport(usage) {
+function formatReport(usage, title) {
     return [
-        "📊 Cloudflare Free Tier 日报",
+        `📊 Cloudflare Free Tier ${title}`,
         "",
-        `【当日用量 ${usage.date} UTC】`,
+        `Daily usage (${usage.date} UTC)`,
         ...usage.daily.map(formatMetric),
         "",
-        `【本月 R2 Standard 用量 ${usage.month} UTC】`,
+        `Monthly R2 Standard usage (${usage.month} UTC)`,
         ...usage.monthly.map(formatMetric),
     ].join("\n");
 }
@@ -47,7 +50,7 @@ async function sendAlerts(kv, channels, usage) {
         return {
             pending,
             text: [
-                `🚨 Cloudflare Free Tier 高用量预警 (≥ ${ALERT_PERCENT}%)`,
+                `🚨 Cloudflare Free Tier High Usage Alert (≥ ${ALERT_PERCENT}%)`,
                 "",
                 ...pending.map(({metric}) => `${formatMetric(metric)} [${metric.period} UTC]`),
             ].join("\n"),
@@ -60,22 +63,59 @@ async function sendAlerts(kv, channels, usage) {
     });
 }
 
+function apiResponse(body, status, headers = {}) {
+    return Response.json(body, {status, headers: {"Cache-Control": "no-store", ...headers}});
+}
+
+function isAuthorized(request, secret) {
+    const credentials = request.headers.get("Authorization")?.match(/^Bearer +(\S+)$/i);
+    if (!credentials) return false;
+    const digest = value => createHash("sha256").update(value).digest();
+    return timingSafeEqual(digest(credentials[1]), digest(secret));
+}
+
 export default {
+    async fetch(request, env) {
+        if (new URL(request.url).pathname !== MANUAL_CHECK_PATH) {
+            return apiResponse({error: "not_found"}, 404);
+        }
+        if (request.method !== "POST") {
+            return apiResponse({error: "method_not_allowed"}, 405, {Allow: "POST"});
+        }
+        if (!env.MANUAL_TRIGGER_TOKEN) {
+            return apiResponse({error: "manual_trigger_unavailable"}, 503);
+        }
+        if (!isAuthorized(request, env.MANUAL_TRIGGER_TOKEN)) {
+            return apiResponse({error: "unauthorized"}, 401, {"WWW-Authenticate": "Bearer"});
+        }
+
+        try {
+            const channels = getChannels(env);
+            const usage = await fetchUsage(env, Date.now());
+            if (usage.allUnavailable) throw new Error("All Cloudflare Analytics datasets are unavailable");
+            await deliver(channels, () => ({text: formatReport(usage, "Usage Report")}));
+            return apiResponse({status: "sent"}, 200);
+        } catch (error) {
+            console.error("Manual quota check failed", error);
+            return apiResponse({error: "quota_check_failed"}, 502);
+        }
+    },
+
     async scheduled(controller, env) {
         if (controller.cron !== CRON) return;
 
         const scheduled = new Date(controller.scheduledTime);
-        const minute = scheduled.getUTCMinutes();
-        const isDailyReport = scheduled.getUTCHours() === 23 && minute === 50;
-        if (minute !== 0 && !isDailyReport) return;
+        if (scheduled.getUTCMinutes() !== 0) return;
 
         const channels = getChannels(env);
         const usage = await fetchUsage(env, controller.scheduledTime);
-        if (isDailyReport) {
-            await deliver(channels, () => ({text: dailyReport(usage)}));
-        } else {
-            await sendAlerts(env.ALERT_KV, channels, usage);
+        const deliveries = [sendAlerts(env.ALERT_KV, channels, usage)];
+        if (scheduled.getUTCHours() === DAILY_REPORT_HOUR_UTC) {
+            deliveries.push(deliver(channels, () => ({text: formatReport(usage, "Daily Report")})));
         }
-        if (usage.allUnavailable) throw new Error("Cloudflare Analytics 所有数据集均不可用");
+        const outcomes = await Promise.allSettled(deliveries);
+        const failure = outcomes.find(outcome => outcome.status === "rejected");
+        if (failure) throw failure.reason;
+        if (usage.allUnavailable) throw new Error("All Cloudflare Analytics datasets are unavailable");
     },
 };
