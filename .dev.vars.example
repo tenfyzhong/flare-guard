@@ -1,0 +1,7 @@
+CF_ACCOUNT_ID=your-cloudflare-account-id
+CF_API_TOKEN=your-account-analytics-read-token
+
+# Configure at least one delivery channel.
+# FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/your-hook
+# TG_BOT_TOKEN=your-bot-token
+# TG_CHAT_ID=your-chat-id
