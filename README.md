@@ -1,17 +1,39 @@
 # Flare Guard
 
-Flare Guard is a Cloudflare Worker that sends free-tier usage reports and high-usage alerts to Feishu or Telegram.
+Flare Guard is a Cloudflare Worker that sends developer platform usage reports and high-usage alerts to Feishu or Telegram. It compares account-wide usage with the published Workers Free limits or the product's standalone free allocation.
 
 | Period | Metrics |
 | --- | --- |
-| UTC day | Workers requests, KV read/write/delete/list operations, D1 rows read and written, and Workers AI Neurons |
-| UTC month | R2 Standard storage estimate, monthly storage peak, and Class A and Class B operations |
+| UTC day | Workers and Pages Functions shared requests, KV operations, D1 reads and writes, Workers AI Neurons, Durable Objects requests, duration and SQLite reads and writes, Queues billable operations, Hyperdrive queries, Browser Run time, Workflows steps, and Analytics Engine data points written |
+| Latest sampled UTC day | KV, D1 and Durable Objects SQLite storage, Vectorize stored dimensions, and AI Gateway legacy log occupancy |
+| UTC month | R2 Standard storage and operations, Workers Builds minutes, shared Images and Media Transformations, AI Search tokens, storage and queries, Basin Pipelines sink delivery, Basin Catalog requests and compaction, and RealtimeKit participant and export minutes |
 
 The Worker checks usage on the hour and sends an alert when any metric reaches **80%**. The daily report is sent at **23:00 UTC** (**07:00 the next day in UTC+8**). The daily report and the alert check share a single set of Analytics queries at that hour. The midnight check uses the UTC day that just ended and, on the first day of a month, the month that just ended. Reports mark failed datasets as unavailable.
 
 Workers AI includes **10,000 Neurons per UTC day**. The free quota resets at **00:00 UTC**, and Flare Guard alerts at **8,000 Neurons**. The daily report and the on-demand Telegram report both show account-wide Neurons used and remaining from Cloudflare Analytics. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
+Durable Objects on Workers Free includes **100,000 requests**, **13,000 GB-s**, **5 million SQLite rows read**, and **100,000 SQLite rows written** per UTC day, plus **5 GB** of SQLite storage per account. Request estimates count Analytics invocation events. Cloudflare billing applies different rules to WebSocket messages. [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/), [Durable Objects Analytics](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/)
+
 R2 Standard includes **10 GB-month** of storage per month. Flare Guard adds the daily peaks of the Standard buckets and divides the cumulative total by 30 days. It also reports the largest combined daily peak in GB. Bucket peaks can occur at different times, and Analytics data can be sampled or delayed. Use the Cloudflare bill for billing totals. [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [R2 metrics and analytics](https://developers.cloudflare.com/r2/platform/metrics-analytics/)
+
+Storage and occupancy estimates sum each resource's peak on the latest day with samples from the report day or the preceding UTC day. A missing sample appears as unavailable. Images and Media Transformations use the latest cumulative Analytics sample for the month. AI Search storage is estimated from sampled byte-hours. Analytics, Free-plan enforcement, and paid billing cycles can differ. [Cloudflare GraphQL Analytics](https://developers.cloudflare.com/analytics/graphql-api/), [Images pricing](https://developers.cloudflare.com/images/pricing/), [Stream and Media Transformations pricing](https://developers.cloudflare.com/stream/pricing/)
+
+### Quotas without a verified usage meter
+
+The report shows the published limit and marks usage unavailable when the account Analytics API lacks a verified equivalent. These entries are skipped when checking the alert threshold.
+
+| Product | Published limits shown in the report |
+| --- | --- |
+| [Observability](https://developers.cloudflare.com/observability/pricing/) | 0.5 GB of ingestion per day |
+| [Analytics Engine](https://developers.cloudflare.com/analytics/analytics-engine/pricing/) | 10,000 SQL read queries per day under the announced pricing |
+| [Pages](https://developers.cloudflare.com/pages/platform/limits/) | 500 builds per month |
+| [Workflows](https://developers.cloudflare.com/workflows/reference/pricing/) | 1 GB-month of persisted state |
+| [Vectorize](https://developers.cloudflare.com/vectorize/platform/pricing/) | 30 million queried dimensions per month. The Vectorize v2 query count does not measure billed dimensions |
+| [Basin](https://developers.cloudflare.com/basin/platform/pricing/) | 50 GB of Pipeline SQL transforms and 10 GB of billable Basin SQL scans per month |
+| [Realtime](https://developers.cloudflare.com/realtime/sfu/platform/pricing/) | 1,000 GB per month shared across SFU and TURN. Raw egress counters cannot deduplicate shared traffic |
+| [RealtimeKit](https://developers.cloudflare.com/realtime/realtimekit/platform/pricing/) | 100 minutes of raw RTP exports per month |
+
+Cloudflare Email on Workers Free includes sends to verified destinations and unlimited Email Routing. Services with pricing available only on paid plans, unlimited free usage, and per-resource or per-invocation configuration limits are outside the usage report. [Email Service pricing](https://developers.cloudflare.com/email-service/platform/pricing/)
 
 ## Deploy with GitHub Actions
 
@@ -40,7 +62,7 @@ You can also add a secret with `npx wrangler secret put <NAME>`. [Cloudflare Wor
 
 ## Send a report on demand
 
-Send a `POST` request to `/api/v1/check` with `Authorization: Bearer <MANUAL_TRIGGER_TOKEN>` and an empty body. The Worker queries Cloudflare Analytics at request time and sends a timestamped report to Telegram at any usage level. Configure `TG_BOT_TOKEN` and `TG_CHAT_ID` to enable this delivery. A successful response is `{"status":"sent"}`. Use the deployed Worker URL shown in the Cloudflare dashboard. The request and response contract is in [openapi.yaml](openapi.yaml).
+Send a `POST` request to `/api/v1/check` with `Authorization: Bearer <MANUAL_TRIGGER_TOKEN>` and an empty body. The Worker queries Cloudflare Analytics at request time and sends a timestamped report to Telegram at any usage level. Long reports are sent in consecutive messages. Configure `TG_BOT_TOKEN` and `TG_CHAT_ID` to enable this delivery. A successful response is `{"status":"sent"}`. Use the deployed Worker URL shown in the Cloudflare dashboard. The request and response contract is in [openapi.yaml](openapi.yaml).
 
 If the API returns `analytics_unavailable`, verify the Worker's `CF_ACCOUNT_ID` and `CF_API_TOKEN` and check Workers Logs for the failed datasets. If it returns `telegram_delivery_failed`, verify the bot token and chat ID, and confirm the bot can send messages to the target chat.
 

@@ -22,14 +22,53 @@ const storage = (date, bucketName, payloadSize, storageClass = "Standard", metad
     dimensions: {date, bucketName, storageClass},
     max: {payloadSize, metadataSize},
 });
+const snapshot = (date, resourceField, resource, usageField, usage) => ({
+    dimensions: {date, [resourceField]: resource},
+    max: {[usageField]: usage},
+});
 
-function mockServices(t, {data = {}, unavailable = [], notify} = {}) {
-    const metrics = {
+function mockServices(t, {data = {}, unavailable = [], notify, largeTotals = false} = {}) {
+    const defaults = {
         workersInvocationsAdaptive: [{sum: {requests: 60_000}}],
+        pagesFunctionsInvocationsAdaptiveGroups: [],
         kvOperationsAdaptiveGroups: ["read", "write", "delete", "list"].map((actionType, index) =>
             operation(actionType, 100 + index)),
         d1AnalyticsAdaptiveGroups: [{sum: {rowsRead: 1_000_000, rowsWritten: 9_000}}],
         aiInferenceAdaptiveGroups: [{sum: {totalNeurons: 1_250}}],
+        durableObjectsInvocationsAdaptiveGroups: [{sum: {requests: 2_000}}],
+        durableObjectsPeriodicGroups: [{sum: {duration: 240.5, rowsRead: 4_000, rowsWritten: 500}}],
+        durableObjectsSqlStorageGroups: [
+            snapshot("2026-12-03", "namespaceId", "a", "storedBytes", 4e9),
+            snapshot("2026-12-04", "namespaceId", "a", "storedBytes", 2e9),
+            snapshot("2026-12-04", "namespaceId", "b", "storedBytes", 1e9),
+        ],
+        kvStorageAdaptiveGroups: [snapshot("2026-12-04", "namespaceId", "a", "byteCount", 0.5e9)],
+        d1StorageAdaptiveGroups: [snapshot("2026-12-04", "databaseId", "a", "databaseSizeBytes", 0.4e9)],
+        queueMessageOperationsAdaptiveGroups: [{count: 2_000, sum: {billableOperations: 4_000}}],
+        hyperdriveQueriesAdaptiveGroups: [{count: 6_000}],
+        browserRenderingBrowserTimeUsageAdaptiveGroups: [{sum: {totalSessionDurationMs: 120_000}}],
+        workflowsAdaptiveGroups: [{sum: {allStepCount: 200}}],
+        vectorizeV2StorageAdaptiveGroups: [
+            snapshot("2026-12-04", "indexName", "docs", "storedVectorDimensions", 1_000),
+        ],
+        workersBuildsBuildMinutesAdaptiveGroups: [{sum: {buildMinutes: 200.25}}],
+        imagesUniqueTransformationsAccumulatedSinceStartOfMonth: [{date: "2026-12-03", transformations: 400}],
+        mediaUniqueTransformationsAccumulatedSinceStartOfMonth: [],
+        aiSearchSemanticQueriesAdaptiveGroups: [{count: 50}],
+        aiSearchFulltextQueriesAdaptiveGroups: [{count: 150}],
+        aiSearchIngestionTokensAdaptiveGroups: [{sum: {tokens: 500_000}}],
+        aiSearchImageProcessingTokensAdaptiveGroups: [{sum: {tokens: 100_000}}],
+        aiSearchStorageAdaptiveGroups: [{sum: {byteHours: 720e9}}],
+        pipelinesSinkAdaptiveGroups: [{sum: {uncompressedBytesWritten: 0.2e9}}],
+        r2CatalogDataOperationsAdaptiveGroups: [{count: 25_000}],
+        r2CatalogTableMaintenanceAdaptiveGroups: [{
+            sum: {inputBytes: 3e9, outputBytes: 2e9, filesProcessed: 250_000},
+        }],
+        realtimeKitUsageAdaptiveGroups: [{
+            sum: {mediaMinutes: 100, audioMinutes: 200, exportMinutes: 10, exportAudioMinutes: 5},
+        }],
+        workersAnalyticsEngineAdaptiveGroups: [{count: 3_000}],
+        aiGatewaySizeAdaptiveGroups: [snapshot("2026-12-04", "gateway", "a", "rows", 2_000)],
         r2OperationsAdaptiveGroups: [
             operation("PutObject", 200_000),
             operation("GetObject", 300_000),
@@ -44,6 +83,8 @@ function mockServices(t, {data = {}, unavailable = [], notify} = {}) {
         ],
         ...data,
     };
+    const metrics = largeTotals ? JSON.parse(JSON.stringify(defaults, (key, value) =>
+        typeof value === "number" ? 1e16 : value)) : defaults;
     const queries = [];
     const messages = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -55,8 +96,11 @@ function mockServices(t, {data = {}, unavailable = [], notify} = {}) {
             if (dataset === "aiInferenceAdaptiveGroups") {
                 assert.match(body.query, /sum\s*\{\s*totalNeurons\s*\}/);
             }
+            if (dataset === "r2CatalogTableMaintenanceAdaptiveGroups") {
+                assert.match(body.query, /jobType: "compaction", success: 1/);
+            }
             queries.push({dataset, ...body.variables});
-            if (unavailable.includes(dataset)) {
+            if (unavailable === "all" || unavailable.includes(dataset)) {
                 return Response.json({data: null, errors: [{message: "dataset unavailable"}]});
             }
             return Response.json({data: {viewer: {accounts: [{[dataset]: metrics[dataset]}]}}});
@@ -99,9 +143,11 @@ test("the configured daily trigger delivers all quota metrics and the R2 storage
     assert.match(config, /crons\s*=\s*\[\s*"0 \* \* \* \*"\s*\]/);
     const {messages, queries} = mockServices(t);
     await run(DAILY, {...ENV, ...TELEGRAM});
-    assert.deepEqual(messages.map(message => message.channel).sort(), ["feishu", "telegram"]);
-    assert.equal(messages[0].text, messages[1].text);
-    const {text} = messages[0];
+    const feishu = messages.filter(message => message.channel === "feishu");
+    const telegram = messages.filter(message => message.channel === "telegram");
+    assert.equal(feishu.length, 1);
+    const {text} = feishu[0];
+    assert.equal(telegram.map(message => message.text).join("\n"), text);
     assert.match(text, /Daily Report/);
     assert.match(text, /2026-12-04 UTC/);
     assert.match(text, /Workers requests.*60,000.*40,000.*60\.0%/);
@@ -128,8 +174,8 @@ test("23:00 UTC sends the daily report and a high-usage alert from one set of an
     }});
     await run(DAILY);
 
-    assert.equal(queries.length, 6);
-    assert.ok(queries.every(query => query.end === "2026-12-04T23:00:00.000Z"));
+    assert.equal(new Set(queries.map(({dataset}) => dataset)).size, queries.length);
+    assert.ok(queries.filter(query => "end" in query).every(query => query.end === "2026-12-04T23:00:00.000Z"));
     assert.equal(messages.length, 2);
     assert.ok(messages.some(({text}) => /Daily Report/.test(text)));
     assert.ok(messages.some(({text}) => /High Usage Alert/.test(text) && /Workers requests/.test(text)));
@@ -164,8 +210,74 @@ test("hourly checks with no breach do not send messages", async t => {
         aiInferenceAdaptiveGroups: [{sum: {totalNeurons: 7_999}}],
     }});
     await run(HOURLY);
-    assert.equal(queries.length, 6);
+    assert.ok(queries.some(({dataset}) => dataset === "aiInferenceAdaptiveGroups"));
     assert.deepEqual(messages, []);
+});
+
+test("the daily report covers additional developer products and identifies unavailable quota meters", async t => {
+    const {messages, queries} = mockServices(t, {data: {
+        pagesFunctionsInvocationsAdaptiveGroups: [{sum: {requests: 15_000}}],
+    }});
+    await run(DAILY);
+
+    assert.equal(messages.length, 1);
+    const {text} = messages[0];
+    assert.match(text, /Workers requests.*75,000.*25,000.*75\.0%/);
+    assert.match(text, /Durable Objects requests \(estimate\).*2,000.*98,000.*100,000/);
+    assert.match(text, /Durable Objects duration.*240\.500 GB-s.*13,000\.000 GB-s/);
+    assert.match(text, /Durable Objects rows read.*4,000.*5,000,000/);
+    assert.match(text, /Durable Objects rows written.*500.*100,000/);
+    assert.match(text, /Durable Objects SQLite storage.*3\.000 GB.*2\.000 GB.*5\.000 GB/);
+    assert.match(text, /KV storage.*0\.500 GB.*1\.000 GB/);
+    assert.match(text, /D1 storage.*0\.400 GB.*5\.000 GB/);
+    assert.match(text, /Queues billable operations.*4,000.*6,000.*10,000/);
+    assert.match(text, /Hyperdrive queries.*6,000.*94,000.*100,000/);
+    assert.match(text, /Browser Run time.*120\.000 s.*600\.000 s/);
+    assert.match(text, /Workflows steps.*200.*3,000/);
+    assert.match(text, /Vectorize stored dimensions.*1,000.*5,000,000/);
+    assert.match(text, /Workers Builds time.*200\.250 min.*3,000\.000 min/);
+    assert.match(text, /Images unique transformations.*400.*5,000/);
+    assert.match(text, /AI Search semantic queries.*50.*1,000/);
+    assert.match(text, /AI Search full-text queries.*150.*1,000/);
+    assert.match(text, /AI Search ingestion tokens.*600,000.*5,000,000/);
+    assert.match(text, /AI Search storage.*1\.000 GB-month.*10\.000 GB-month/);
+    assert.match(text, /Pipelines sink delivery.*0\.200 GB.*50\.000 GB/);
+    assert.match(text, /Basin Catalog operations.*25,000.*1,000,000/);
+    assert.match(text, /Basin Catalog compaction data.*5\.000 GB.*10\.000 GB/);
+    assert.match(text, /Basin Catalog compaction objects.*250,000.*1,000,000/);
+    assert.match(text, /RealtimeKit audio-only participant time.*200\.000 min.*10,000\.000 min/);
+    assert.match(text, /RealtimeKit audio\/video participant time.*100\.000 min.*10,000\.000 min/);
+    assert.match(text, /RealtimeKit audio\/video export time.*10\.000 min.*100\.000 min/);
+    assert.match(text, /RealtimeKit audio-only export time.*5\.000 min.*100\.000 min/);
+    assert.match(text, /Analytics Engine data points written.*3,000.*100,000/);
+    assert.match(text, /AI Gateway stored logs.*2,000.*100,000/);
+    assert.match(text, /Vectorize queried dimensions.*unavailable/);
+    assert.match(text, /Observability ingestion.*unavailable/);
+    assert.match(text, /Pages builds.*unavailable/);
+    const byDataset = Object.fromEntries(queries.map(query => [query.dataset, query]));
+    assert.equal(byDataset.durableObjectsPeriodicGroups.start, "2026-12-04T00:00:00.000Z");
+    assert.equal(byDataset.durableObjectsSqlStorageGroups.start, "2026-12-03T00:00:00.000Z");
+    assert.equal(byDataset.workersBuildsBuildMinutesAdaptiveGroups.start, "2026-12-01T00:00:00.000Z");
+    assert.equal(byDataset.imagesUniqueTransformationsAccumulatedSinceStartOfMonth.date, "2026-12-04");
+    assert.equal(byDataset.imagesUniqueTransformationsAccumulatedSinceStartOfMonth.month, "2026-12-01");
+});
+
+test("an hourly check alerts at a new limit and leaves a missing storage sample unavailable", async t => {
+    const {messages} = mockServices(t, {data: {
+        queueMessageOperationsAdaptiveGroups: [{sum: {billableOperations: 8_000}}],
+        durableObjectsPeriodicGroups: [{sum: {duration: 10_400, rowsRead: 10, rowsWritten: 79_999}}],
+        durableObjectsSqlStorageGroups: [],
+    }});
+    await run(HOURLY);
+    assert.equal(messages.length, 1);
+    assert.match(messages[0].text, /Queues billable operations.*8,000.*80\.0%/);
+    assert.match(messages[0].text, /Durable Objects duration.*10,400\.000 GB-s.*80\.0%/);
+    assert.doesNotMatch(messages[0].text, /Durable Objects rows written|SQLite storage/);
+
+    const response = await manualCheck();
+    assert.equal(response.status, 200);
+    assert.match(messages[1].text, /Durable Objects SQLite storage: unavailable.*5\.000 GB/);
+    assert.match(messages[1].text, /Queues billable operations.*8,000/);
 });
 
 test("midnight closes the ending UTC day and month before the next hour starts the new period", async t => {
@@ -182,6 +294,8 @@ test("midnight closes the ending UTC day and month before the next hour starts t
     }
     assert.deepEqual(queries.filter(query => query.dataset === "r2OperationsAdaptiveGroups")
         .map(query => query.start), ["2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z"]);
+    assert.deepEqual(queries.filter(query => query.dataset === "imagesUniqueTransformationsAccumulatedSinceStartOfMonth")
+        .map(({month, date}) => [month, date]), [["2026-12-01", "2026-12-31"], ["2027-01-01", "2027-01-01"]]);
 });
 
 test("optional KV deduplicates each metric by channel and period after successful delivery", async t => {
@@ -200,7 +314,8 @@ test("optional KV deduplicates each metric by channel and period after successfu
         assert.doesNotMatch(message.text, /R2 Class B/);
     }
     await run(DAILY, env);
-    assert.equal(messages.length, 6);
+    assert.equal(messages.slice(4).filter(({text}) => /Daily Report/.test(text)).length, 2);
+    assert.ok(messages.slice(4).every(({text}) => !text.includes("High Usage Alert")));
     assert.match(messages[4].text, /R2 Class B/);
 });
 
@@ -244,6 +359,14 @@ test("an empty Workers AI dataset reports zero Neurons used", async t => {
     assert.match(messages[0].text, /Workers AI Neurons: Used 0 \/ Remaining 10,000 \/ Limit 10,000 \(0\.0%\)/);
 });
 
+test("a failed Pages query leaves the shared request quota unavailable instead of reporting a partial total", async t => {
+    const {messages} = mockServices(t, {unavailable: ["pagesFunctionsInvocationsAdaptiveGroups"]});
+    await run(DAILY);
+
+    assert.match(messages[0].text, /Workers requests.*unavailable \(limit 100,000\)/);
+    assert.match(messages[0].text, /Workers AI Neurons: Used 1,250/);
+});
+
 test("a missing destination fails before issuing analytics queries", async t => {
     const {queries} = mockServices(t);
     await assert.rejects(run(DAILY, {...ENV, FEISHU_WEBHOOK: undefined}), /Feishu.*Telegram/);
@@ -267,15 +390,30 @@ test("a manual check sends one timestamped snapshot to Telegram below the alert 
 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {status: "sent"});
-    assert.equal(queries.length, 6);
-    assert.deepEqual(messages.map(({channel}) => channel), ["telegram"]);
-    assert.match(messages[0].text, /Cloudflare Free Tier Usage Report/);
-    assert.match(messages[0].text, /Workers requests.*9,000.*9\.0%/);
-    assert.match(messages[0].text, /Workers AI Neurons: Used 1,250 \/ Remaining 8,750 \/ Limit 10,000 \(12\.5%\)/);
+    assert.ok(queries.some(({dataset}) => dataset === "aiInferenceAdaptiveGroups"));
+    assert.ok(messages.every(({channel}) => channel === "telegram"));
+    const report = messages.map(({text}) => text).join("\n");
+    assert.equal(report.match(/Cloudflare Free Tier Usage Report/g)?.length, 1);
+    assert.match(report, /Workers requests.*9,000.*9\.0%/);
+    assert.match(report, /Workers AI Neurons: Used 1,250 \/ Remaining 8,750 \/ Limit 10,000 \(12\.5%\)/);
     const end = queries[0].end;
     assert.ok(Date.parse(end) >= startedAt);
-    assert.ok(queries.every(query => query.end === end));
-    assert.ok(messages[0].text.includes("As of " + end));
+    assert.ok(queries.filter(query => "end" in query).every(query => query.end === end));
+    assert.ok(report.includes("As of " + end));
+});
+
+test("large Telegram reports are delivered in order within Telegram's message limit", async t => {
+    const {messages} = mockServices(t, {
+        largeTotals: true,
+        notify: () => ({ok: messages.at(-1).text.length <= 4_096}),
+    });
+    const response = await manualCheck();
+
+    assert.equal(response.status, 200);
+    assert.ok(messages.length > 1);
+    assert.ok(messages.every(({channel, text}) => channel === "telegram" && text.length <= 4_096));
+    assert.match(messages[0].text, /Cloudflare Free Tier Usage Report/);
+    assert.match(messages.at(-1).text, /RealtimeKit raw RTP export/);
 });
 
 test("manual check validates the route, method, and credentials before making upstream calls", async t => {
@@ -297,12 +435,7 @@ test("manual check validates the route, method, and credentials before making up
 });
 
 test("a manual check does not send an empty report if all analytics datasets fail", async t => {
-    const {messages} = mockServices(t, {
-        unavailable: [
-            "workersInvocationsAdaptive", "kvOperationsAdaptiveGroups", "d1AnalyticsAdaptiveGroups",
-            "aiInferenceAdaptiveGroups", "r2OperationsAdaptiveGroups", "r2StorageAdaptiveGroups",
-        ],
-    });
+    const {messages} = mockServices(t, {unavailable: "all"});
 
     const response = await manualCheck();
     assert.equal(response.status, 502);
