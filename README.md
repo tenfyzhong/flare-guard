@@ -9,6 +9,8 @@ Flare Guard 是一个定时 Cloudflare Worker，用飞书群机器人或 Telegra
 
 每天北京时间 **07:50**（UTC 23:50）发送完整日报。每小时整点检查额度，任一统计项达到 **80%** 时发送告警。UTC 午夜的检查使用刚结束的一日，月初午夜也检查刚结束的一月。日报会标记采集失败的指标，其余指标仍可正常统计和告警。
 
+日报和巡检共用一条 Cron 触发器，每小时第 0 分钟进行巡检，UTC 23:50 发日报。其他时间的第 50 分钟会直接退出。
+
 R2 的免费存储额度是 **10 GB-month**。Worker 将每天各 Standard 桶的峰值相加，再按 30 天折算本月累计使用量。日报另列月内最高的单日桶峰值之和（GB）。桶峰值可能来自不同时间点，Analytics 数据也可能存在采样和延迟，余量以 Cloudflare 账单为准。[R2 计费](https://developers.cloudflare.com/r2/pricing/) · [R2 Analytics](https://developers.cloudflare.com/r2/platform/metrics-analytics/)
 
 ## GitHub Actions 自动部署
@@ -50,7 +52,9 @@ npm run check
 
 如果要手动触发定时任务，复制 `.dev.vars.example` 为 `.dev.vars`，填写账号、分析令牌和接收渠道。启动 `npm run dev` 后，在另一个终端触发。手动触发会查询实际 Analytics，并按当前额度向已配置渠道发送消息。
 
-```sh
-curl 'http://localhost:8787/cdn-cgi/local/scheduled?cron=0+*+*+*+*'
-curl 'http://localhost:8787/cdn-cgi/local/scheduled?cron=50+23+*+*+*'
+```fish
+set hourly_time (node -p 'new Date().setUTCMinutes(0, 0, 0)')
+set daily_time (node -p 'const now = Date.now(); const t = new Date(now).setUTCHours(23, 50, 0, 0); t > now ? t - 86400000 : t')
+curl -G --data-urlencode 'cron=0,50 * * * *' --data-urlencode "time=$hourly_time" 'http://localhost:8787/cdn-cgi/local/scheduled'
+curl -G --data-urlencode 'cron=0,50 * * * *' --data-urlencode "time=$daily_time" 'http://localhost:8787/cdn-cgi/local/scheduled'
 ```

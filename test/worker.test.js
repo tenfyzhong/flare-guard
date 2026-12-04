@@ -3,15 +3,15 @@ import {readFile} from "node:fs/promises";
 import test from "node:test";
 import worker from "../src/index.js";
 
-const HOURLY = "0 * * * *";
-const DAILY = "50 23 * * *";
+const CRON = "0,50 * * * *";
+const HOURLY = {cron: CRON, time: "2026-12-04T23:00:00Z"};
+const DAILY = {cron: CRON, time: "2026-12-04T23:50:00Z"};
 const ENV = {
     CF_ACCOUNT_ID: "account-id",
     CF_API_TOKEN: "analytics-test-token",
     FEISHU_WEBHOOK: "https://open.feishu.cn/open-apis/bot/v2/hook/test",
 };
 const TELEGRAM = {TG_BOT_TOKEN: "123456:test-token", TG_CHAT_ID: "test-chat"};
-const FIXED_TIME = "2026-12-04T23:50:00Z";
 const GRAPHQL = "https://api.cloudflare.com/client/v4/graphql";
 
 const operation = (actionType, requests, storageClass = "Standard") => ({
@@ -81,13 +81,13 @@ function memoryKV() {
     };
 }
 
-function run(cron, env = ENV, time = FIXED_TIME) {
+function run({cron, time: defaultTime}, env = ENV, time = defaultTime) {
     return worker.scheduled({cron, scheduledTime: Date.parse(time)}, env);
 }
 
 test("the configured daily trigger delivers all quota metrics and the R2 storage peak", async t => {
     const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
-    assert.match(config, /crons\s*=\s*\[\s*"0 \* \* \* \*",\s*"50 23 \* \* \*"\s*\]/);
+    assert.match(config, /crons\s*=\s*\[\s*"0,50 \* \* \* \*"\s*\]/);
     const {messages, queries} = mockServices(t);
     await run(DAILY, {...ENV, ...TELEGRAM});
     assert.deepEqual(messages.map(message => message.channel).sort(), ["feishu", "telegram"]);
@@ -124,10 +124,16 @@ test("the hourly trigger includes metrics at 80% and above, without rounding int
     assert.doesNotMatch(messages[0].text, /D1 读取行|R2|KV/);
 });
 
-test("hourly checks with no breach and unknown triggers do not send messages", async t => {
+test("unused times and unknown triggers skip all external work", async t => {
     const {queries, messages} = mockServices(t);
-    await run("30 12 * * *");
+    await run({cron: "30 12 * * *", time: HOURLY.time});
+    await run(DAILY, {}, "2026-12-04T22:50:00Z");
     assert.equal(queries.length, 0);
+    assert.deepEqual(messages, []);
+});
+
+test("hourly checks with no breach do not send messages", async t => {
+    const {queries, messages} = mockServices(t);
     await run(HOURLY);
     assert.equal(queries.length, 5);
     assert.deepEqual(messages, []);
