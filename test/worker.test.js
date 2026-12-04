@@ -93,17 +93,17 @@ test("the configured daily trigger delivers all quota metrics and the R2 storage
     assert.deepEqual(messages.map(message => message.channel).sort(), ["feishu", "telegram"]);
     assert.equal(messages[0].text, messages[1].text);
     const {text} = messages[0];
-    assert.match(text, /日报/);
+    assert.match(text, /Daily Report/);
     assert.match(text, /2026-12-04 UTC/);
-    assert.match(text, /Workers 请求.*60,000.*40,000.*60\.0%/);
-    assert.match(text, /KV 读取.*100.*99,900/);
-    assert.match(text, /KV 写入.*101.*899/);
-    assert.match(text, /KV 删除.*102.*898/);
-    assert.match(text, /KV 列表.*103.*897/);
-    assert.match(text, /D1 读取行.*1,000,000.*4,000,000/);
-    assert.match(text, /D1 写入行.*9,000.*91,000/);
-    assert.match(text, /R2 存储.*0\.500 GB-month.*9\.500 GB-month/);
-    assert.match(text, /R2 月内存储峰值.*12\.000 GB/);
+    assert.match(text, /Workers requests.*60,000.*40,000.*60\.0%/);
+    assert.match(text, /KV reads.*100.*99,900/);
+    assert.match(text, /KV writes.*101.*899/);
+    assert.match(text, /KV deletes.*102.*898/);
+    assert.match(text, /KV list operations.*103.*897/);
+    assert.match(text, /D1 rows read.*1,000,000.*4,000,000/);
+    assert.match(text, /D1 rows written.*9,000.*91,000/);
+    assert.match(text, /R2 storage estimate.*0\.500 GB-month.*9\.500 GB-month/);
+    assert.match(text, /R2 monthly storage peak.*12\.000 GB/);
     assert.match(text, /R2 Class A.*200,000.*800,000/);
     assert.match(text, /R2 Class B.*300,000.*9,700,000/);
     const starts = Object.fromEntries(queries.map(({dataset, start}) => [dataset, start]));
@@ -120,8 +120,8 @@ test("23:00 UTC sends the daily report and a high-usage alert from one set of an
     assert.equal(queries.length, 5);
     assert.ok(queries.every(query => query.end === "2026-12-04T23:00:00.000Z"));
     assert.equal(messages.length, 2);
-    assert.ok(messages.some(({text}) => /日报/.test(text)));
-    assert.ok(messages.some(({text}) => /高用量预警/.test(text) && /Workers 请求/.test(text)));
+    assert.ok(messages.some(({text}) => /Daily Report/.test(text)));
+    assert.ok(messages.some(({text}) => /High Usage Alert/.test(text) && /Workers requests/.test(text)));
 });
 
 test("the hourly trigger includes metrics at 80% and above, without rounding into an alert", async t => {
@@ -131,10 +131,10 @@ test("the hourly trigger includes metrics at 80% and above, without rounding int
     }});
     await run(HOURLY);
     assert.equal(messages.length, 1);
-    assert.match(messages[0].text, /高用量预警/);
-    assert.match(messages[0].text, /Workers 请求.*80\.0%/);
-    assert.match(messages[0].text, /D1 写入行.*剩余 0.*105\.0%/);
-    assert.doesNotMatch(messages[0].text, /D1 读取行|R2|KV/);
+    assert.match(messages[0].text, /High Usage Alert/);
+    assert.match(messages[0].text, /Workers requests.*80\.0%/);
+    assert.match(messages[0].text, /D1 rows written.*Remaining 0.*105\.0%/);
+    assert.doesNotMatch(messages[0].text, /D1 rows read|R2|KV/);
 });
 
 test("unused times and unknown triggers skip all external work", async t => {
@@ -178,7 +178,7 @@ test("optional KV deduplicates each metric by channel and period after successfu
     await run(HOURLY, env, "2026-12-05T01:00:00Z");
     assert.equal(messages.length, 4);
     for (const message of messages.slice(2)) {
-        assert.match(message.text, /Workers 请求/);
+        assert.match(message.text, /Workers requests/);
         assert.doesNotMatch(message.text, /R2 Class B/);
     }
     await run(DAILY, env);
@@ -206,20 +206,82 @@ test("an unavailable dataset is reported clearly while other modules can still a
     });
     await run(DAILY);
     await run(HOURLY);
-    const report = messages.find(({text}) => /日报/.test(text));
-    assert.match(report.text, /R2 Class A.*不可用/);
-    assert.match(report.text, /R2 Class B.*不可用/);
-    assert.match(report.text, /R2 存储.*0\.500/);
-    const alerts = messages.filter(({text}) => /高用量预警/.test(text));
+    const report = messages.find(({text}) => /Daily Report/.test(text));
+    assert.match(report.text, /R2 Class A.*unavailable/);
+    assert.match(report.text, /R2 Class B.*unavailable/);
+    assert.match(report.text, /R2 storage estimate.*0\.500/);
+    const alerts = messages.filter(({text}) => /High Usage Alert/.test(text));
     assert.equal(alerts.length, 2);
     for (const alert of alerts) {
-        assert.match(alert.text, /Workers 请求/);
+        assert.match(alert.text, /Workers requests/);
         assert.doesNotMatch(alert.text, /R2 Class/);
     }
 });
 
 test("a missing destination fails before issuing analytics queries", async t => {
     const {queries} = mockServices(t);
-    await assert.rejects(run(DAILY, {...ENV, FEISHU_WEBHOOK: undefined}), /飞书.*Telegram/);
+    await assert.rejects(run(DAILY, {...ENV, FEISHU_WEBHOOK: undefined}), /Feishu.*Telegram/);
     assert.deepEqual(queries, []);
+});
+
+const MANUAL_TRIGGER_TOKEN = "manual-test-token";
+const MANUAL_ENV = {...ENV, MANUAL_TRIGGER_TOKEN};
+
+function manualCheck({method = "POST", token = MANUAL_TRIGGER_TOKEN, path = "/api/v1/check", env = MANUAL_ENV} = {}) {
+    const headers = token ? {Authorization: "Bearer " + token} : {};
+    return worker.fetch(new Request("https://flare-guard.example" + path, {method, headers}), env);
+}
+
+test("an authenticated manual check fetches one snapshot and sends it once to each channel", async t => {
+    const {queries, messages} = mockServices(t, {data: {
+        workersInvocationsAdaptive: [{sum: {requests: 90_000}}],
+    }});
+    const response = await manualCheck({env: {...MANUAL_ENV, ...TELEGRAM}});
+
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), {status: "sent"});
+    assert.equal(queries.length, 5);
+    assert.deepEqual(messages.map(({channel}) => channel).sort(), ["feishu", "telegram"]);
+    for (const {text} of messages) {
+        assert.match(text, /Cloudflare Free Tier Usage Report/);
+        assert.match(text, /Workers requests.*90,000.*90\.0%/);
+    }
+});
+
+test("manual check validates the route, method, and credentials before making upstream calls", async t => {
+    const {queries, messages} = mockServices(t);
+    assert.equal((await manualCheck({path: "/missing"})).status, 404);
+    const wrongMethod = await manualCheck({method: "GET"});
+    assert.equal(wrongMethod.status, 405);
+    assert.equal(wrongMethod.headers.get("Allow"), "POST");
+    assert.equal((await manualCheck({env: ENV})).status, 503);
+    assert.equal((await manualCheck({token: ""})).status, 401);
+    const unauthorized = await manualCheck({token: "different-token"});
+    assert.equal(unauthorized.status, 401);
+    assert.equal(unauthorized.headers.get("WWW-Authenticate"), "Bearer");
+    assert.deepEqual(queries, []);
+    assert.deepEqual(messages, []);
+});
+
+test("a manual check does not send an empty report if all analytics datasets fail", async t => {
+    const {messages} = mockServices(t, {
+        unavailable: [
+            "workersInvocationsAdaptive", "kvOperationsAdaptiveGroups", "d1AnalyticsAdaptiveGroups",
+            "r2OperationsAdaptiveGroups", "r2StorageAdaptiveGroups",
+        ],
+    });
+
+    const response = await manualCheck();
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {error: "quota_check_failed"});
+    assert.deepEqual(messages, []);
+});
+
+test("manual checks report a rejected delivery without returning provider details", async t => {
+    const {messages} = mockServices(t, {notify: () => ({code: 1, msg: "provider details"})});
+    const response = await manualCheck();
+
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), {error: "quota_check_failed"});
+    assert.equal(messages.length, 1);
 });

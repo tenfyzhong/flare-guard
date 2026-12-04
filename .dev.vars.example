@@ -1,6 +1,9 @@
 CF_ACCOUNT_ID=your-cloudflare-account-id
 CF_API_TOKEN=your-account-analytics-read-token
 
+# Set this secret to enable manual API checks.
+# MANUAL_TRIGGER_TOKEN=your-random-manual-trigger-token
+
 # Configure at least one delivery channel.
 # FEISHU_WEBHOOK=https://open.feishu.cn/open-apis/bot/v2/hook/your-hook
 # TG_BOT_TOKEN=your-bot-token

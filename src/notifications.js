@@ -5,11 +5,11 @@ export function getChannels(env) {
         try {
             url = new URL(env.FEISHU_WEBHOOK);
         } catch {
-            throw new Error("FEISHU_WEBHOOK 不是有效链接");
+            throw new Error("FEISHU_WEBHOOK must be a valid URL");
         }
-        if (url.protocol !== "https:") throw new Error("FEISHU_WEBHOOK 必须使用 HTTPS");
+        if (url.protocol !== "https:") throw new Error("FEISHU_WEBHOOK must use HTTPS");
         channels.push({
-            name: "飞书",
+            name: "Feishu",
             key: "feishu",
             url,
             payload: text => ({msg_type: "text", content: {text}}),
@@ -26,9 +26,9 @@ export function getChannels(env) {
             accepted: result => result?.ok === true,
         });
     } else if (env.TG_BOT_TOKEN || env.TG_CHAT_ID) {
-        throw new Error("Telegram 需要同时配置 TG_BOT_TOKEN 和 TG_CHAT_ID");
+        throw new Error("Configure both TG_BOT_TOKEN and TG_CHAT_ID for Telegram");
     }
-    if (channels.length === 0) throw new Error("请至少配置一个飞书或 Telegram 推送渠道");
+    if (channels.length === 0) throw new Error("Configure at least one Feishu or Telegram delivery channel");
     return channels;
 }
 
@@ -48,9 +48,9 @@ async function send(channel, text) {
             return;
         }
     } catch {
-        throw new Error(`${channel.name} 推送请求失败`);
+        throw new Error(`${channel.name} notification request failed`);
     }
-    throw new Error(`${channel.name} 拒绝推送`);
+    throw new Error(`${channel.name} rejected the notification`);
 }
 
 export async function deliver(channels, messageFor, markDelivered = async () => {}) {
@@ -62,6 +62,6 @@ export async function deliver(channels, messageFor, markDelivered = async () => 
     }));
     const failures = channels.filter((_, index) => outcomes[index].status === "rejected");
     if (failures.length > 0) {
-        throw new Error(`推送或记录失败（${failures.map(channel => channel.name).join("、")}）`);
+        throw new Error(`Delivery or recording failed (${failures.map(channel => channel.name).join(", ")})`);
     }
 }

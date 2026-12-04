@@ -1,0 +1,74 @@
+openapi: 3.1.0
+info:
+  title: Flare Guard
+  version: 1.0.0
+  description: Send a Cloudflare free-tier usage report on demand.
+servers:
+  - url: https://flare-guard.{subdomain}.workers.dev
+    description: Deployed Worker
+    variables:
+      subdomain:
+        default: your-subdomain
+        description: Your Cloudflare account's workers.dev subdomain
+paths:
+  /api/v1/check:
+    post:
+      operationId: checkUsage
+      summary: Check quotas and send a usage report
+      description: Fetch one usage snapshot and send a report to each configured notification channel. The request has no body.
+      security:
+        - manualTriggerToken: []
+      responses:
+        '200':
+          description: Every configured channel accepted the report.
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - status
+                properties:
+                  status:
+                    const: sent
+        '401':
+          description: The bearer token is missing or invalid.
+          headers:
+            WWW-Authenticate:
+              schema:
+                const: Bearer
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: unauthorized
+        '502':
+          description: The Worker could not collect usage or deliver to every configured channel. A subset of channels may have received the report.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: quota_check_failed
+        '503':
+          description: The Worker's MANUAL_TRIGGER_TOKEN secret is not configured.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+              example:
+                error: manual_trigger_unavailable
+components:
+  securitySchemes:
+    manualTriggerToken:
+      type: http
+      scheme: bearer
+      description: The value of the Worker's MANUAL_TRIGGER_TOKEN secret.
+  schemas:
+    Error:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: string
