@@ -1,7 +1,8 @@
 import {fetchUsage} from "./analytics.js";
 import {deliver, getChannels} from "./notifications.js";
 
-const CRON = "0,50 * * * *";
+const CRON = "0 * * * *";
+const DAILY_REPORT_HOUR_UTC = 23;
 const ALERT_PERCENT = 80;
 const SECONDS_PER_DAY = 86_400;
 const COUNTS = new Intl.NumberFormat("en-US");
@@ -65,17 +66,17 @@ export default {
         if (controller.cron !== CRON) return;
 
         const scheduled = new Date(controller.scheduledTime);
-        const minute = scheduled.getUTCMinutes();
-        const isDailyReport = scheduled.getUTCHours() === 23 && minute === 50;
-        if (minute !== 0 && !isDailyReport) return;
+        if (scheduled.getUTCMinutes() !== 0) return;
 
         const channels = getChannels(env);
         const usage = await fetchUsage(env, controller.scheduledTime);
-        if (isDailyReport) {
-            await deliver(channels, () => ({text: dailyReport(usage)}));
-        } else {
-            await sendAlerts(env.ALERT_KV, channels, usage);
+        const deliveries = [sendAlerts(env.ALERT_KV, channels, usage)];
+        if (scheduled.getUTCHours() === DAILY_REPORT_HOUR_UTC) {
+            deliveries.push(deliver(channels, () => ({text: dailyReport(usage)})));
         }
+        const outcomes = await Promise.allSettled(deliveries);
+        const failure = outcomes.find(outcome => outcome.status === "rejected");
+        if (failure) throw failure.reason;
         if (usage.allUnavailable) throw new Error("Cloudflare Analytics 所有数据集均不可用");
     },
 };

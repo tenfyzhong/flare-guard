@@ -3,9 +3,9 @@ import {readFile} from "node:fs/promises";
 import test from "node:test";
 import worker from "../src/index.js";
 
-const CRON = "0,50 * * * *";
-const HOURLY = {cron: CRON, time: "2026-12-04T23:00:00Z"};
-const DAILY = {cron: CRON, time: "2026-12-04T23:50:00Z"};
+const CRON = "0 * * * *";
+const HOURLY = {cron: CRON, time: "2026-12-04T22:00:00Z"};
+const DAILY = {cron: CRON, time: "2026-12-04T23:00:00Z"};
 const ENV = {
     CF_ACCOUNT_ID: "account-id",
     CF_API_TOKEN: "analytics-test-token",
@@ -87,7 +87,7 @@ function run({cron, time: defaultTime}, env = ENV, time = defaultTime) {
 
 test("the configured daily trigger delivers all quota metrics and the R2 storage peak", async t => {
     const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
-    assert.match(config, /crons\s*=\s*\[\s*"0,50 \* \* \* \*"\s*\]/);
+    assert.match(config, /crons\s*=\s*\[\s*"0 \* \* \* \*"\s*\]/);
     const {messages, queries} = mockServices(t);
     await run(DAILY, {...ENV, ...TELEGRAM});
     assert.deepEqual(messages.map(message => message.channel).sort(), ["feishu", "telegram"]);
@@ -111,6 +111,19 @@ test("the configured daily trigger delivers all quota metrics and the R2 storage
     assert.match(starts.r2StorageAdaptiveGroups, /^2026-12-01T00:00:00/);
 });
 
+test("23:00 UTC sends the daily report and a high-usage alert from one set of analytics queries", async t => {
+    const {messages, queries} = mockServices(t, {data: {
+        workersInvocationsAdaptive: [{sum: {requests: 80_000}}],
+    }});
+    await run(DAILY);
+
+    assert.equal(queries.length, 5);
+    assert.ok(queries.every(query => query.end === "2026-12-04T23:00:00.000Z"));
+    assert.equal(messages.length, 2);
+    assert.ok(messages.some(({text}) => /日报/.test(text)));
+    assert.ok(messages.some(({text}) => /高用量预警/.test(text) && /Workers 请求/.test(text)));
+});
+
 test("the hourly trigger includes metrics at 80% and above, without rounding into an alert", async t => {
     const {messages} = mockServices(t, {data: {
         workersInvocationsAdaptive: [{sum: {requests: 80_000}}],
@@ -127,7 +140,8 @@ test("the hourly trigger includes metrics at 80% and above, without rounding int
 test("unused times and unknown triggers skip all external work", async t => {
     const {queries, messages} = mockServices(t);
     await run({cron: "30 12 * * *", time: HOURLY.time});
-    await run(DAILY, {}, "2026-12-04T22:50:00Z");
+    await run({cron: "0,50 * * * *", time: "2026-12-04T23:50:00Z"}, {});
+    await run(DAILY, {}, "2026-12-04T23:50:00Z");
     assert.equal(queries.length, 0);
     assert.deepEqual(messages, []);
 });
@@ -192,11 +206,16 @@ test("an unavailable dataset is reported clearly while other modules can still a
     });
     await run(DAILY);
     await run(HOURLY);
-    assert.match(messages[0].text, /R2 Class A.*不可用/);
-    assert.match(messages[0].text, /R2 Class B.*不可用/);
-    assert.match(messages[0].text, /R2 存储.*0\.500/);
-    assert.match(messages[1].text, /Workers 请求/);
-    assert.doesNotMatch(messages[1].text, /R2 Class/);
+    const report = messages.find(({text}) => /日报/.test(text));
+    assert.match(report.text, /R2 Class A.*不可用/);
+    assert.match(report.text, /R2 Class B.*不可用/);
+    assert.match(report.text, /R2 存储.*0\.500/);
+    const alerts = messages.filter(({text}) => /高用量预警/.test(text));
+    assert.equal(alerts.length, 2);
+    for (const alert of alerts) {
+        assert.match(alert.text, /Workers 请求/);
+        assert.doesNotMatch(alert.text, /R2 Class/);
+    }
 });
 
 test("a missing destination fails before issuing analytics queries", async t => {
