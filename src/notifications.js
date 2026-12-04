@@ -1,3 +1,5 @@
+const TELEGRAM_MAX_LENGTH = 4_096;
+
 export function getTelegramChannel(env) {
     if (!env.TG_BOT_TOKEN || !env.TG_CHAT_ID) return null;
 
@@ -5,6 +7,7 @@ export function getTelegramChannel(env) {
     return {
         name: "Telegram",
         key: "telegram",
+        maxLength: TELEGRAM_MAX_LENGTH,
         url: `https://api.telegram.org/bot${token}/sendMessage`,
         payload: text => ({chat_id: env.TG_CHAT_ID, text}),
         accepted: result => result?.ok === true,
@@ -60,11 +63,23 @@ async function send(channel, text) {
     throw new Error(`${channel.name} rejected the notification`);
 }
 
+function* messageParts(text, limit = Infinity) {
+    while (text.length > limit) {
+        const newline = text.lastIndexOf("\n", limit);
+        const end = newline > 0 ? newline : limit;
+        yield text.slice(0, end);
+        text = text.slice(newline > 0 ? end + 1 : end);
+    }
+    yield text;
+}
+
 export async function deliver(channels, messageFor, markDelivered = async () => {}) {
     const outcomes = await Promise.allSettled(channels.map(async channel => {
         const message = await messageFor(channel);
         if (!message) return;
-        await send(channel, message.text);
+        for (const part of messageParts(message.text, channel.maxLength)) {
+            await send(channel, part);
+        }
         await markDelivered(message);
     }));
     const failures = channels.filter((_, index) => outcomes[index].status === "rejected");

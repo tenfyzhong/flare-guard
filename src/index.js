@@ -8,6 +8,21 @@ const MANUAL_CHECK_PATH = "/api/v1/check";
 const ALERT_PERCENT = 80;
 const SECONDS_PER_DAY = 86_400;
 const COUNTS = new Intl.NumberFormat("en-US");
+const FRACTIONS = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3,
+});
+const UNAVAILABLE_METERS = [
+    ["Observability ingestion", "0.5 GB/day"],
+    ["Analytics Engine read queries", "10,000/day, announced"],
+    ["Pages builds", "500/month"],
+    ["Workflows storage", "1 GB-month"],
+    ["Vectorize queried dimensions", "30,000,000/month"],
+    ["Pipelines SQL transforms", "50 GB/month"],
+    ["Basin SQL billable data scanned", "10 GB/month"],
+    ["Realtime SFU/TURN egress", "1,000 GB/month shared"],
+    ["RealtimeKit raw RTP export", "100 min/month"],
+];
 
 function isHigh({used, limit}) {
     return used !== null && limit !== null && used >= limit * (ALERT_PERCENT / 100);
@@ -15,8 +30,11 @@ function isHigh({used, limit}) {
 
 function formatMetric(metric) {
     const {label, used, limit, unit} = metric;
-    if (used === null) return `${label}: unavailable`;
-    const quantity = value => unit ? `${value.toFixed(3)} ${unit}` : COUNTS.format(value);
+    const quantity = value => unit ? `${FRACTIONS.format(value)} ${unit}` : COUNTS.format(value);
+    if (used === null) {
+        const quota = limit === null ? "" : ` (limit ${quantity(limit)})`;
+        return `${label}: unavailable${quota}`;
+    }
     if (limit === null) return `${label}: ${quantity(used)}`;
     const flag = isHigh(metric) ? "⚠️ " : "";
     const remaining = Math.max(0, limit - used);
@@ -31,13 +49,19 @@ function formatReport(usage, title) {
         `Daily usage (${usage.date} UTC)`,
         ...usage.daily.map(formatMetric),
         "",
-        `Monthly R2 Standard usage (${usage.month} UTC)`,
+        "Storage and occupancy estimates (latest sampled UTC day)",
+        ...usage.snapshot.map(formatMetric),
+        "",
+        `Monthly usage (${usage.month} UTC)`,
         ...usage.monthly.map(formatMetric),
+        "",
+        "Quotas without a verified usage meter",
+        ...UNAVAILABLE_METERS.map(([label, limit]) => `${label}: unavailable (limit ${limit})`),
     ].join("\n");
 }
 
 async function sendAlerts(kv, channels, usage) {
-    const metrics = [...usage.daily, ...usage.monthly].filter(isHigh);
+    const metrics = [...usage.daily, ...usage.monthly, ...usage.snapshot].filter(isHigh);
     if (metrics.length === 0) return;
 
     await deliver(channels, async channel => {
