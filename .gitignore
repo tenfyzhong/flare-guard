@@ -70,6 +70,12 @@ web_modules/
 .env.*
 !.env.example
 
+# Wrangler
+.wrangler/
+.dev.vars
+.dev.vars.*
+!.dev.vars.example
+
 # parcel-bundler cache (https://parceljs.org/)
 .cache
 .parcel-cache

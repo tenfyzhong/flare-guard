@@ -1,0 +1,19 @@
+name = "flare-guard"
+main = "src/index.js"
+compatibility_date = "2026-12-04"
+workers_dev = false
+preview_urls = false
+
+[triggers]
+crons = ["0 * * * *", "50 23 * * *"]
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+# Optional alert deduplication.
+# [[kv_namespaces]]
+# binding = "ALERT_KV"
+# id = "YOUR_NAMESPACE_ID"
