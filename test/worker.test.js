@@ -85,6 +85,11 @@ function run({cron, time: defaultTime}, env = ENV, time = defaultTime) {
     return worker.scheduled({cron, scheduledTime: Date.parse(time)}, env);
 }
 
+test("Wrangler enables fail-closed redirects for authenticated provider requests", async () => {
+    const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+    assert.match(config, /compatibility_flags\s*=\s*\[[^\]]*"fetch_redirect_error"[^\]]*\]/);
+});
+
 test("the configured daily trigger delivers all quota metrics and the R2 storage peak", async t => {
     const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
     assert.match(config, /crons\s*=\s*\[\s*"0 \* \* \* \*"\s*\]/);
@@ -225,27 +230,30 @@ test("a missing destination fails before issuing analytics queries", async t => 
 });
 
 const MANUAL_TRIGGER_TOKEN = "manual-test-token";
-const MANUAL_ENV = {...ENV, MANUAL_TRIGGER_TOKEN};
+const MANUAL_ENV = {...ENV, ...TELEGRAM, MANUAL_TRIGGER_TOKEN};
 
 function manualCheck({method = "POST", token = MANUAL_TRIGGER_TOKEN, path = "/api/v1/check", env = MANUAL_ENV} = {}) {
     const headers = token ? {Authorization: "Bearer " + token} : {};
     return worker.fetch(new Request("https://flare-guard.example" + path, {method, headers}), env);
 }
 
-test("an authenticated manual check fetches one snapshot and sends it once to each channel", async t => {
+test("a manual check sends one timestamped snapshot to Telegram below the alert threshold", async t => {
     const {queries, messages} = mockServices(t, {data: {
-        workersInvocationsAdaptive: [{sum: {requests: 90_000}}],
+        workersInvocationsAdaptive: [{sum: {requests: 9_000}}],
     }});
-    const response = await manualCheck({env: {...MANUAL_ENV, ...TELEGRAM}});
+    const startedAt = Date.now();
+    const response = await manualCheck();
 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {status: "sent"});
     assert.equal(queries.length, 5);
-    assert.deepEqual(messages.map(({channel}) => channel).sort(), ["feishu", "telegram"]);
-    for (const {text} of messages) {
-        assert.match(text, /Cloudflare Free Tier Usage Report/);
-        assert.match(text, /Workers requests.*90,000.*90\.0%/);
-    }
+    assert.deepEqual(messages.map(({channel}) => channel), ["telegram"]);
+    assert.match(messages[0].text, /Cloudflare Free Tier Usage Report/);
+    assert.match(messages[0].text, /Workers requests.*9,000.*9\.0%/);
+    const end = queries[0].end;
+    assert.ok(Date.parse(end) >= startedAt);
+    assert.ok(queries.every(query => query.end === end));
+    assert.ok(messages[0].text.includes("As of " + end));
 });
 
 test("manual check validates the route, method, and credentials before making upstream calls", async t => {
@@ -259,6 +267,9 @@ test("manual check validates the route, method, and credentials before making up
     const unauthorized = await manualCheck({token: "different-token"});
     assert.equal(unauthorized.status, 401);
     assert.equal(unauthorized.headers.get("WWW-Authenticate"), "Bearer");
+    const noTelegram = await manualCheck({env: {...ENV, MANUAL_TRIGGER_TOKEN}});
+    assert.equal(noTelegram.status, 503);
+    assert.deepEqual(await noTelegram.json(), {error: "telegram_not_configured"});
     assert.deepEqual(queries, []);
     assert.deepEqual(messages, []);
 });
@@ -273,15 +284,16 @@ test("a manual check does not send an empty report if all analytics datasets fai
 
     const response = await manualCheck();
     assert.equal(response.status, 502);
-    assert.deepEqual(await response.json(), {error: "quota_check_failed"});
+    assert.deepEqual(await response.json(), {error: "analytics_unavailable"});
     assert.deepEqual(messages, []);
 });
 
 test("manual checks report a rejected delivery without returning provider details", async t => {
-    const {messages} = mockServices(t, {notify: () => ({code: 1, msg: "provider details"})});
+    const {messages} = mockServices(t, {notify: () => ({ok: false, description: "provider details"})});
     const response = await manualCheck();
 
     assert.equal(response.status, 502);
-    assert.deepEqual(await response.json(), {error: "quota_check_failed"});
+    assert.deepEqual(await response.json(), {error: "telegram_delivery_failed"});
     assert.equal(messages.length, 1);
+    assert.equal(messages[0].channel, "telegram");
 });

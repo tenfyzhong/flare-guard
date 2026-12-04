@@ -38,7 +38,9 @@ You can also add a secret with `npx wrangler secret put <NAME>`. [Cloudflare Wor
 
 ## Send a report on demand
 
-Send a `POST` request to `/api/v1/check` with `Authorization: Bearer <MANUAL_TRIGGER_TOKEN>` and an empty body. The Worker fetches one usage snapshot and sends one report to each configured channel regardless of the alert threshold. A successful response is `{"status":"sent"}`. Scheduled alert deduplication applies to scheduled alerts only. Use the deployed Worker URL shown in the Cloudflare dashboard. The request and response contract is in [openapi.yaml](openapi.yaml).
+Send a `POST` request to `/api/v1/check` with `Authorization: Bearer <MANUAL_TRIGGER_TOKEN>` and an empty body. The Worker queries Cloudflare Analytics at request time and sends a timestamped report to Telegram at any usage level. Configure `TG_BOT_TOKEN` and `TG_CHAT_ID` to enable this delivery. A successful response is `{"status":"sent"}`. Use the deployed Worker URL shown in the Cloudflare dashboard. The request and response contract is in [openapi.yaml](openapi.yaml).
+
+If the API returns `analytics_unavailable`, verify the Worker's `CF_ACCOUNT_ID` and `CF_API_TOKEN` and check Workers Logs for the failed datasets. If it returns `telegram_delivery_failed`, verify the bot token and chat ID, and confirm the bot can send messages to the target chat.
 
 ```fish
 read -sP 'Manual trigger token: ' manual_trigger_token

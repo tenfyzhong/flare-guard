@@ -170,7 +170,10 @@ export async function fetchUsage(env, scheduledTime) {
         const result = values[index];
         if (result.status === "rejected") {
             unavailable++;
-            console.warn("Cloudflare analytics unavailable", {dataset: dataset.name});
+            console.warn("Cloudflare analytics unavailable", {
+                dataset: dataset.name,
+                reason: result.reason?.message,
+            });
         }
         const section = dataset.monthly ? monthly : daily;
         section.push(...dataset.metrics.map(([key, label, limit, unit], metricIndex) => ({
@@ -183,5 +186,5 @@ export async function fetchUsage(env, scheduledTime) {
         })));
     }
 
-    return {date, month, daily, monthly, allUnavailable: unavailable === DATASETS.length};
+    return {date, month, asOf: end, daily, monthly, allUnavailable: unavailable === DATASETS.length};
 }
