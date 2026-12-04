@@ -1,3 +1,16 @@
+export function getTelegramChannel(env) {
+    if (!env.TG_BOT_TOKEN || !env.TG_CHAT_ID) return null;
+
+    const token = encodeURIComponent(env.TG_BOT_TOKEN).replace("%3A", ":");
+    return {
+        name: "Telegram",
+        key: "telegram",
+        url: `https://api.telegram.org/bot${token}/sendMessage`,
+        payload: text => ({chat_id: env.TG_CHAT_ID, text}),
+        accepted: result => result?.ok === true,
+    };
+}
+
 export function getChannels(env) {
     const channels = [];
     if (env.FEISHU_WEBHOOK) {
@@ -16,15 +29,9 @@ export function getChannels(env) {
             accepted: result => (result?.code ?? result?.StatusCode) === 0,
         });
     }
-    if (env.TG_BOT_TOKEN && env.TG_CHAT_ID) {
-        const token = encodeURIComponent(env.TG_BOT_TOKEN).replace("%3A", ":");
-        channels.push({
-            name: "Telegram",
-            key: "telegram",
-            url: `https://api.telegram.org/bot${token}/sendMessage`,
-            payload: text => ({chat_id: env.TG_CHAT_ID, text}),
-            accepted: result => result?.ok === true,
-        });
+    const telegram = getTelegramChannel(env);
+    if (telegram) {
+        channels.push(telegram);
     } else if (env.TG_BOT_TOKEN || env.TG_CHAT_ID) {
         throw new Error("Configure both TG_BOT_TOKEN and TG_CHAT_ID for Telegram");
     }

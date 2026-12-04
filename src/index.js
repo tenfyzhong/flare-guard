@@ -1,6 +1,6 @@
 import {createHash, timingSafeEqual} from "node:crypto";
 import {fetchUsage} from "./analytics.js";
-import {deliver, getChannels} from "./notifications.js";
+import {deliver, getChannels, getTelegramChannel} from "./notifications.js";
 
 const CRON = "0 * * * *";
 const DAILY_REPORT_HOUR_UTC = 23;
@@ -26,6 +26,7 @@ function formatMetric(metric) {
 function formatReport(usage, title) {
     return [
         `📊 Cloudflare Free Tier ${title}`,
+        `As of ${usage.asOf}`,
         "",
         `Daily usage (${usage.date} UTC)`,
         ...usage.daily.map(formatMetric),
@@ -89,15 +90,26 @@ export default {
             return apiResponse({error: "unauthorized"}, 401, {"WWW-Authenticate": "Bearer"});
         }
 
+        const telegram = getTelegramChannel(env);
+        if (!telegram) {
+            return apiResponse({error: "telegram_not_configured"}, 503);
+        }
+
+        let usage;
         try {
-            const channels = getChannels(env);
-            const usage = await fetchUsage(env, Date.now());
+            usage = await fetchUsage(env, Date.now());
             if (usage.allUnavailable) throw new Error("All Cloudflare Analytics datasets are unavailable");
-            await deliver(channels, () => ({text: formatReport(usage, "Usage Report")}));
+        } catch (error) {
+            console.error("Manual quota check failed during analytics", error);
+            return apiResponse({error: "analytics_unavailable"}, 502);
+        }
+
+        try {
+            await deliver([telegram], () => ({text: formatReport(usage, "Usage Report")}));
             return apiResponse({status: "sent"}, 200);
         } catch (error) {
-            console.error("Manual quota check failed", error);
-            return apiResponse({error: "quota_check_failed"}, 502);
+            console.error("Manual quota check failed during Telegram delivery", error);
+            return apiResponse({error: "telegram_delivery_failed"}, 502);
         }
     },
 
