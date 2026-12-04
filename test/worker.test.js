@@ -29,6 +29,7 @@ function mockServices(t, {data = {}, unavailable = [], notify} = {}) {
         kvOperationsAdaptiveGroups: ["read", "write", "delete", "list"].map((actionType, index) =>
             operation(actionType, 100 + index)),
         d1AnalyticsAdaptiveGroups: [{sum: {rowsRead: 1_000_000, rowsWritten: 9_000}}],
+        aiInferenceAdaptiveGroups: [{sum: {totalNeurons: 1_250}}],
         r2OperationsAdaptiveGroups: [
             operation("PutObject", 200_000),
             operation("GetObject", 300_000),
@@ -51,6 +52,9 @@ function mockServices(t, {data = {}, unavailable = [], notify} = {}) {
             assert.equal(options.headers.Authorization, "Bearer analytics-test-token");
             const dataset = Object.keys(metrics).find(name => body.query.includes(name + "("));
             assert.ok(dataset, body.query);
+            if (dataset === "aiInferenceAdaptiveGroups") {
+                assert.match(body.query, /sum\s*\{\s*totalNeurons\s*\}/);
+            }
             queries.push({dataset, ...body.variables});
             if (unavailable.includes(dataset)) {
                 return Response.json({data: null, errors: [{message: "dataset unavailable"}]});
@@ -107,12 +111,14 @@ test("the configured daily trigger delivers all quota metrics and the R2 storage
     assert.match(text, /KV list operations.*103.*897/);
     assert.match(text, /D1 rows read.*1,000,000.*4,000,000/);
     assert.match(text, /D1 rows written.*9,000.*91,000/);
+    assert.match(text, /Workers AI Neurons: Used 1,250 \/ Remaining 8,750 \/ Limit 10,000 \(12\.5%\)/);
     assert.match(text, /R2 storage estimate.*0\.500 GB-month.*9\.500 GB-month/);
     assert.match(text, /R2 monthly storage peak.*12\.000 GB/);
     assert.match(text, /R2 Class A.*200,000.*800,000/);
     assert.match(text, /R2 Class B.*300,000.*9,700,000/);
     const starts = Object.fromEntries(queries.map(({dataset, start}) => [dataset, start]));
     assert.match(starts.workersInvocationsAdaptive, /^2026-12-04T00:00:00/);
+    assert.equal(starts.aiInferenceAdaptiveGroups, "2026-12-04T00:00:00.000Z");
     assert.match(starts.r2StorageAdaptiveGroups, /^2026-12-01T00:00:00/);
 });
 
@@ -122,7 +128,7 @@ test("23:00 UTC sends the daily report and a high-usage alert from one set of an
     }});
     await run(DAILY);
 
-    assert.equal(queries.length, 5);
+    assert.equal(queries.length, 6);
     assert.ok(queries.every(query => query.end === "2026-12-04T23:00:00.000Z"));
     assert.equal(messages.length, 2);
     assert.ok(messages.some(({text}) => /Daily Report/.test(text)));
@@ -133,12 +139,14 @@ test("the hourly trigger includes metrics at 80% and above, without rounding int
     const {messages} = mockServices(t, {data: {
         workersInvocationsAdaptive: [{sum: {requests: 80_000}}],
         d1AnalyticsAdaptiveGroups: [{sum: {rowsRead: 3_999_999, rowsWritten: 105_000}}],
+        aiInferenceAdaptiveGroups: [{sum: {totalNeurons: 8_000}}],
     }});
     await run(HOURLY);
     assert.equal(messages.length, 1);
     assert.match(messages[0].text, /High Usage Alert/);
     assert.match(messages[0].text, /Workers requests.*80\.0%/);
     assert.match(messages[0].text, /D1 rows written.*Remaining 0.*105\.0%/);
+    assert.match(messages[0].text, /Workers AI Neurons: Used 8,000 \/ Remaining 2,000 \/ Limit 10,000 \(80\.0%\) \[2026-12-04 UTC\]/);
     assert.doesNotMatch(messages[0].text, /D1 rows read|R2|KV/);
 });
 
@@ -152,9 +160,11 @@ test("unused times and unknown triggers skip all external work", async t => {
 });
 
 test("hourly checks with no breach do not send messages", async t => {
-    const {queries, messages} = mockServices(t);
+    const {queries, messages} = mockServices(t, {data: {
+        aiInferenceAdaptiveGroups: [{sum: {totalNeurons: 7_999}}],
+    }});
     await run(HOURLY);
-    assert.equal(queries.length, 5);
+    assert.equal(queries.length, 6);
     assert.deepEqual(messages, []);
 });
 
@@ -162,11 +172,14 @@ test("midnight closes the ending UTC day and month before the next hour starts t
     const {queries} = mockServices(t);
     await run(HOURLY, ENV, "2027-01-01T00:00:00Z");
     await run(HOURLY, ENV, "2027-01-01T01:00:00Z");
-    assert.deepEqual(queries.filter(query => query.dataset === "workersInvocationsAdaptive")
-        .map(({start, end}) => [start, end]), [
+    const dayWindows = [
         ["2026-12-31T00:00:00.000Z", "2027-01-01T00:00:00.000Z"],
         ["2027-01-01T00:00:00.000Z", "2027-01-01T01:00:00.000Z"],
-    ]);
+    ];
+    for (const dataset of ["workersInvocationsAdaptive", "aiInferenceAdaptiveGroups"]) {
+        assert.deepEqual(queries.filter(query => query.dataset === dataset)
+            .map(({start, end}) => [start, end]), dayWindows);
+    }
     assert.deepEqual(queries.filter(query => query.dataset === "r2OperationsAdaptiveGroups")
         .map(query => query.start), ["2026-12-01T00:00:00.000Z", "2027-01-01T00:00:00.000Z"]);
 });
@@ -206,7 +219,7 @@ test("a provider rejection is retried next hour without re-sending a successful 
 
 test("an unavailable dataset is reported clearly while other modules can still alert", async t => {
     const {messages} = mockServices(t, {
-        unavailable: ["r2OperationsAdaptiveGroups"],
+        unavailable: ["r2OperationsAdaptiveGroups", "aiInferenceAdaptiveGroups"],
         data: {workersInvocationsAdaptive: [{sum: {requests: 90_000}}]},
     });
     await run(DAILY);
@@ -215,12 +228,20 @@ test("an unavailable dataset is reported clearly while other modules can still a
     assert.match(report.text, /R2 Class A.*unavailable/);
     assert.match(report.text, /R2 Class B.*unavailable/);
     assert.match(report.text, /R2 storage estimate.*0\.500/);
+    assert.match(report.text, /Workers AI Neurons: unavailable/);
     const alerts = messages.filter(({text}) => /High Usage Alert/.test(text));
     assert.equal(alerts.length, 2);
     for (const alert of alerts) {
         assert.match(alert.text, /Workers requests/);
-        assert.doesNotMatch(alert.text, /R2 Class/);
+        assert.doesNotMatch(alert.text, /R2 Class|Workers AI Neurons/);
     }
+});
+
+test("an empty Workers AI dataset reports zero Neurons used", async t => {
+    const {messages} = mockServices(t, {data: {aiInferenceAdaptiveGroups: []}});
+    await run(DAILY);
+
+    assert.match(messages[0].text, /Workers AI Neurons: Used 0 \/ Remaining 10,000 \/ Limit 10,000 \(0\.0%\)/);
 });
 
 test("a missing destination fails before issuing analytics queries", async t => {
@@ -246,10 +267,11 @@ test("a manual check sends one timestamped snapshot to Telegram below the alert 
 
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {status: "sent"});
-    assert.equal(queries.length, 5);
+    assert.equal(queries.length, 6);
     assert.deepEqual(messages.map(({channel}) => channel), ["telegram"]);
     assert.match(messages[0].text, /Cloudflare Free Tier Usage Report/);
     assert.match(messages[0].text, /Workers requests.*9,000.*9\.0%/);
+    assert.match(messages[0].text, /Workers AI Neurons: Used 1,250 \/ Remaining 8,750 \/ Limit 10,000 \(12\.5%\)/);
     const end = queries[0].end;
     assert.ok(Date.parse(end) >= startedAt);
     assert.ok(queries.every(query => query.end === end));
@@ -278,7 +300,7 @@ test("a manual check does not send an empty report if all analytics datasets fai
     const {messages} = mockServices(t, {
         unavailable: [
             "workersInvocationsAdaptive", "kvOperationsAdaptiveGroups", "d1AnalyticsAdaptiveGroups",
-            "r2OperationsAdaptiveGroups", "r2StorageAdaptiveGroups",
+            "aiInferenceAdaptiveGroups", "r2OperationsAdaptiveGroups", "r2StorageAdaptiveGroups",
         ],
     });
 

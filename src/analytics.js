@@ -93,6 +93,13 @@ const DATASETS = [
         values: rows => [total(rows, "rowsRead"), total(rows, "rowsWritten")],
     },
     {
+        name: "aiInferenceAdaptiveGroups",
+        fields: "sum { totalNeurons }",
+        limit: 1,
+        metrics: [["ai_neurons", "Workers AI Neurons", 10_000]],
+        values: rows => [total(rows, "totalNeurons")],
+    },
+    {
         name: "r2OperationsAdaptiveGroups",
         fields: "dimensions { actionType storageClass } sum { requests }",
         limit: 1_000,

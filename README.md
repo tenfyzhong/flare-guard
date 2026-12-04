@@ -4,10 +4,12 @@ Flare Guard is a Cloudflare Worker that sends free-tier usage reports and high-u
 
 | Period | Metrics |
 | --- | --- |
-| UTC day | Workers requests, KV read/write/delete/list operations, and D1 rows read and written |
+| UTC day | Workers requests, KV read/write/delete/list operations, D1 rows read and written, and Workers AI Neurons |
 | UTC month | R2 Standard storage estimate, monthly storage peak, and Class A and Class B operations |
 
 The Worker checks usage on the hour and sends an alert when any metric reaches **80%**. The daily report is sent at **23:00 UTC** (**07:00 the next day in UTC+8**). The daily report and the alert check share a single set of Analytics queries at that hour. The midnight check uses the UTC day that just ended and, on the first day of a month, the month that just ended. Reports mark failed datasets as unavailable.
+
+Workers AI includes **10,000 Neurons per UTC day**. The free quota resets at **00:00 UTC**, and Flare Guard alerts at **8,000 Neurons**. The daily report and the on-demand Telegram report both show account-wide Neurons used and remaining from Cloudflare Analytics. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
 R2 Standard includes **10 GB-month** of storage per month. Flare Guard adds the daily peaks of the Standard buckets and divides the cumulative total by 30 days. It also reports the largest combined daily peak in GB. Bucket peaks can occur at different times, and Analytics data can be sampled or delayed. Use the Cloudflare bill for billing totals. [R2 pricing](https://developers.cloudflare.com/r2/pricing/), [R2 metrics and analytics](https://developers.cloudflare.com/r2/platform/metrics-analytics/)
 
