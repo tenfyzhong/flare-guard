@@ -85,6 +85,11 @@ function run({cron, time: defaultTime}, env = ENV, time = defaultTime) {
     return worker.scheduled({cron, scheduledTime: Date.parse(time)}, env);
 }
 
+test("Wrangler enables fail-closed redirects for authenticated provider requests", async () => {
+    const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
+    assert.match(config, /compatibility_flags\s*=\s*\[[^\]]*"fetch_redirect_error"[^\]]*\]/);
+});
+
 test("the configured daily trigger delivers all quota metrics and the R2 storage peak", async t => {
     const config = await readFile(new URL("../wrangler.toml", import.meta.url), "utf8");
     assert.match(config, /crons\s*=\s*\[\s*"0 \* \* \* \*"\s*\]/);
