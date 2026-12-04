@@ -1,8 +1,7 @@
 import {fetchUsage} from "./analytics.js";
 import {deliver, getChannels} from "./notifications.js";
 
-const HOURLY_CRON = "0 * * * *";
-const DAILY_CRON = "50 23 * * *";
+const CRON = "0,50 * * * *";
 const ALERT_PERCENT = 80;
 const SECONDS_PER_DAY = 86_400;
 const COUNTS = new Intl.NumberFormat("en-US");
@@ -63,11 +62,16 @@ async function sendAlerts(kv, channels, usage) {
 
 export default {
     async scheduled(controller, env) {
-        if (controller.cron !== DAILY_CRON && controller.cron !== HOURLY_CRON) return;
+        if (controller.cron !== CRON) return;
+
+        const scheduled = new Date(controller.scheduledTime);
+        const minute = scheduled.getUTCMinutes();
+        const isDailyReport = scheduled.getUTCHours() === 23 && minute === 50;
+        if (minute !== 0 && !isDailyReport) return;
 
         const channels = getChannels(env);
         const usage = await fetchUsage(env, controller.scheduledTime);
-        if (controller.cron === DAILY_CRON) {
+        if (isDailyReport) {
             await deliver(channels, () => ({text: dailyReport(usage)}));
         } else {
             await sendAlerts(env.ALERT_KV, channels, usage);
