@@ -15,7 +15,10 @@ paths:
     post:
       operationId: checkUsage
       summary: Check quotas and send a usage report
-      description: Fetch the latest available usage data and send a timestamped report to Telegram at any usage level. Long reports are sent in consecutive messages. The request has no body.
+      description: >-
+        Fetch the latest available usage data and send a timestamped report to Telegram at any usage level.
+        The report omits zero-usage metrics and empty sections and marks unavailable metrics.
+        Long reports are sent in consecutive messages. The request has no body.
       security:
         - manualTriggerToken: []
       responses:
