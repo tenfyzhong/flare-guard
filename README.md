@@ -10,7 +10,7 @@ Flare Guard is a Cloudflare Worker that sends developer platform usage reports a
 
 The Worker checks usage on the hour and sends an alert when any metric reaches **80%**. The daily report is sent at **23:00 UTC** (**07:00 the next day in UTC+8**). The daily report and the alert check share a single set of Analytics queries at that hour. The midnight check uses the UTC day that just ended and, on the first day of a month, the month that just ended.
 
-The daily report omits zero-usage metrics and empty sections. When every tracked metric reports zero, it includes a short status message. The on-demand Telegram report includes zero-usage metrics. Both reports mark failed datasets as unavailable.
+The daily report and the on-demand Telegram report omit zero-usage metrics and empty sections. When every tracked metric reports zero, the report includes a short status message. Both reports mark failed datasets as unavailable.
 
 Workers AI includes **10,000 Neurons per UTC day**. The free quota resets at **00:00 UTC**, and Flare Guard alerts at **8,000 Neurons**. Flare Guard uses Cloudflare Analytics to report account-wide Neurons used and remaining. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 

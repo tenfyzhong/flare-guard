@@ -404,11 +404,15 @@ function manualCheck({method = "POST", token = MANUAL_TRIGGER_TOKEN, path = "/ap
     return worker.fetch(new Request("https://flare-guard.example" + path, {method, headers}), env);
 }
 
-test("a manual check sends one timestamped snapshot to Telegram below the alert threshold", async t => {
-    const {queries, messages} = mockServices(t, {data: {
-        workersInvocationsAdaptive: [{sum: {requests: 9_000}}],
-        kvOperationsAdaptiveGroups: [],
-    }});
+test("a manual check sends one timestamped snapshot to Telegram with zero-usage metrics omitted", async t => {
+    const {queries, messages} = mockServices(t, {
+        data: {
+            workersInvocationsAdaptive: [{sum: {requests: 9_000}}],
+            kvOperationsAdaptiveGroups: [],
+            r2OperationsAdaptiveGroups: [],
+        },
+        unavailable: ["kvStorageAdaptiveGroups"],
+    });
     const startedAt = Date.now();
     const response = await manualCheck();
 
@@ -419,12 +423,24 @@ test("a manual check sends one timestamped snapshot to Telegram below the alert 
     const report = messages.map(({text}) => text).join("\n");
     assert.equal(report.match(/Cloudflare Free Tier Usage Report/g)?.length, 1);
     assert.match(report, /Workers requests.*9,000.*9\.0%/);
-    assert.match(report, /KV reads: Used 0 \/ Remaining 100,000 \/ Limit 100,000 \(0\.0%\)/);
+    assert.doesNotMatch(report, /KV reads|KV writes|KV deletes|KV list operations|R2 Class [AB]/);
+    assert.match(report, /KV storage: unavailable/);
     assert.match(report, /Workers AI Neurons: Used 1,250 \/ Remaining 8,750 \/ Limit 10,000 \(12\.5%\)/);
     const end = queries[0].end;
     assert.ok(Date.parse(end) >= startedAt);
     assert.ok(queries.filter(query => "end" in query).every(query => query.end === end));
     assert.ok(report.includes("As of " + end));
+});
+
+test("a manual check sends a short report when all measured usage is zero", async t => {
+    const {messages} = mockServices(t, {mockTotal: 0});
+    const response = await manualCheck();
+
+    assert.equal(response.status, 200);
+    assert.equal(messages.length, 1);
+    const {text} = messages[0];
+    assert.match(text, /No nonzero usage recorded\./);
+    assert.doesNotMatch(text, /Daily usage|Storage and occupancy estimates|Monthly usage|Workers requests/);
 });
 
 test("large Telegram reports are delivered in order within Telegram's message limit", async t => {

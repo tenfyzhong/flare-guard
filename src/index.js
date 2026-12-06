@@ -41,13 +41,13 @@ function formatMetric(metric) {
     return `${flag}${label}: Used ${quantity(used)} / Remaining ${quantity(remaining)} / Limit ${quantity(limit)} (${(used / limit * 100).toFixed(1)}%)`;
 }
 
-function formatReport(usage, title, {hideZeroUsage = false} = {}) {
+function formatReport(usage, title) {
     const sections = [
         [`Daily usage (${usage.date} UTC)`, usage.daily],
         ["Storage and occupancy estimates (latest sampled UTC day)", usage.snapshot],
         [`Monthly usage (${usage.month} UTC)`, usage.monthly],
     ].flatMap(([heading, metrics]) => {
-        const visible = hideZeroUsage ? metrics.filter(({used}) => used !== 0) : metrics;
+        const visible = metrics.filter(({used}) => used !== 0);
         return visible.length ? ["", heading, ...visible.map(formatMetric)] : [];
     });
 
@@ -148,9 +148,7 @@ export default {
         const usage = await fetchUsage(env, controller.scheduledTime);
         const deliveries = [sendAlerts(env.ALERT_KV, channels, usage)];
         if (scheduled.getUTCHours() === DAILY_REPORT_HOUR_UTC) {
-            deliveries.push(deliver(channels, () => ({
-                text: formatReport(usage, "Daily Report", {hideZeroUsage: true}),
-            })));
+            deliveries.push(deliver(channels, () => ({text: formatReport(usage, "Daily Report")})));
         }
         const outcomes = await Promise.allSettled(deliveries);
         const failure = outcomes.find(outcome => outcome.status === "rejected");
