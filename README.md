@@ -8,9 +8,11 @@ Flare Guard is a Cloudflare Worker that sends developer platform usage reports a
 | Latest sampled UTC day | KV, D1 and Durable Objects SQLite storage, Vectorize stored dimensions, and AI Gateway legacy log occupancy |
 | UTC month | R2 Standard storage and operations, Workers Builds minutes, shared Images and Media Transformations, AI Search tokens, storage and queries, Basin Pipelines sink delivery, Basin Catalog requests and compaction, and RealtimeKit participant and export minutes |
 
-The Worker checks usage on the hour and sends an alert when any metric reaches **80%**. The daily report is sent at **23:00 UTC** (**07:00 the next day in UTC+8**). The daily report and the alert check share a single set of Analytics queries at that hour. The midnight check uses the UTC day that just ended and, on the first day of a month, the month that just ended. Reports mark failed datasets as unavailable.
+The Worker checks usage on the hour and sends an alert when any metric reaches **80%**. The daily report is sent at **23:00 UTC** (**07:00 the next day in UTC+8**). The daily report and the alert check share a single set of Analytics queries at that hour. The midnight check uses the UTC day that just ended and, on the first day of a month, the month that just ended.
 
-Workers AI includes **10,000 Neurons per UTC day**. The free quota resets at **00:00 UTC**, and Flare Guard alerts at **8,000 Neurons**. The daily report and the on-demand Telegram report both show account-wide Neurons used and remaining from Cloudflare Analytics. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
+The daily report omits zero-usage metrics and empty sections. When every tracked metric reports zero, it includes a short status message. The on-demand Telegram report includes zero-usage metrics. Both reports mark failed datasets as unavailable.
+
+Workers AI includes **10,000 Neurons per UTC day**. The free quota resets at **00:00 UTC**, and Flare Guard alerts at **8,000 Neurons**. Flare Guard uses Cloudflare Analytics to report account-wide Neurons used and remaining. [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)
 
 Durable Objects on Workers Free includes **100,000 requests**, **13,000 GB-s**, **5 million SQLite rows read**, and **100,000 SQLite rows written** per UTC day, plus **5 GB** of SQLite storage per account. Request estimates count Analytics invocation events. Cloudflare billing applies different rules to WebSocket messages. [Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/), [Durable Objects Analytics](https://developers.cloudflare.com/durable-objects/observability/metrics-and-analytics/)
 

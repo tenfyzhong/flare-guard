@@ -27,7 +27,7 @@ const snapshot = (date, resourceField, resource, usageField, usage) => ({
     max: {[usageField]: usage},
 });
 
-function mockServices(t, {data = {}, unavailable = [], notify, largeTotals = false} = {}) {
+function mockServices(t, {data = {}, unavailable = [], notify, mockTotal} = {}) {
     const defaults = {
         workersInvocationsAdaptive: [{sum: {requests: 60_000}}],
         pagesFunctionsInvocationsAdaptiveGroups: [],
@@ -83,8 +83,8 @@ function mockServices(t, {data = {}, unavailable = [], notify, largeTotals = fal
         ],
         ...data,
     };
-    const metrics = largeTotals ? JSON.parse(JSON.stringify(defaults, (key, value) =>
-        typeof value === "number" ? 1e16 : value)) : defaults;
+    const metrics = mockTotal === undefined ? defaults : JSON.parse(JSON.stringify(defaults, (key, value) =>
+        typeof value === "number" ? mockTotal : value));
     const queries = [];
     const messages = [];
     t.mock.method(globalThis, "fetch", async (url, options) => {
@@ -352,11 +352,34 @@ test("an unavailable dataset is reported clearly while other modules can still a
     }
 });
 
-test("an empty Workers AI dataset reports zero Neurons used", async t => {
-    const {messages} = mockServices(t, {data: {aiInferenceAdaptiveGroups: []}});
+test("the daily report hides zero metrics across all usage groups", async t => {
+    const {messages} = mockServices(t, {data: {
+        aiInferenceAdaptiveGroups: [],
+        vectorizeV2StorageAdaptiveGroups: [
+            snapshot("2026-12-04", "indexName", "docs", "storedVectorDimensions", 0),
+        ],
+        r2OperationsAdaptiveGroups: [],
+        r2StorageAdaptiveGroups: [],
+    }});
     await run(DAILY);
 
-    assert.match(messages[0].text, /Workers AI Neurons: Used 0 \/ Remaining 10,000 \/ Limit 10,000 \(0\.0%\)/);
+    const {text} = messages[0];
+    assert.doesNotMatch(text, /Workers AI Neurons|Vectorize stored dimensions|R2 Class [AB]|R2 storage estimate|R2 monthly storage peak/);
+    assert.match(text, /Workers requests.*60,000/);
+    assert.match(text, /KV storage.*0\.500 GB/);
+    assert.match(text, /AI Search semantic queries.*50/);
+});
+
+test("the daily report omits empty usage groups when all measured usage is zero", async t => {
+    const {messages} = mockServices(t, {mockTotal: 0});
+    await run(DAILY);
+
+    assert.equal(messages.length, 1);
+    const {text} = messages[0];
+    assert.match(text, /Daily Report/);
+    assert.match(text, /No nonzero usage recorded\./);
+    assert.doesNotMatch(text, /Daily usage|Storage and occupancy estimates|Monthly usage|Workers requests|R2 monthly storage peak/);
+    assert.match(text, /Quotas without a verified usage meter/);
 });
 
 test("a failed Pages query leaves the shared request quota unavailable instead of reporting a partial total", async t => {
@@ -384,6 +407,7 @@ function manualCheck({method = "POST", token = MANUAL_TRIGGER_TOKEN, path = "/ap
 test("a manual check sends one timestamped snapshot to Telegram below the alert threshold", async t => {
     const {queries, messages} = mockServices(t, {data: {
         workersInvocationsAdaptive: [{sum: {requests: 9_000}}],
+        kvOperationsAdaptiveGroups: [],
     }});
     const startedAt = Date.now();
     const response = await manualCheck();
@@ -395,6 +419,7 @@ test("a manual check sends one timestamped snapshot to Telegram below the alert 
     const report = messages.map(({text}) => text).join("\n");
     assert.equal(report.match(/Cloudflare Free Tier Usage Report/g)?.length, 1);
     assert.match(report, /Workers requests.*9,000.*9\.0%/);
+    assert.match(report, /KV reads: Used 0 \/ Remaining 100,000 \/ Limit 100,000 \(0\.0%\)/);
     assert.match(report, /Workers AI Neurons: Used 1,250 \/ Remaining 8,750 \/ Limit 10,000 \(12\.5%\)/);
     const end = queries[0].end;
     assert.ok(Date.parse(end) >= startedAt);
@@ -404,7 +429,7 @@ test("a manual check sends one timestamped snapshot to Telegram below the alert 
 
 test("large Telegram reports are delivered in order within Telegram's message limit", async t => {
     const {messages} = mockServices(t, {
-        largeTotals: true,
+        mockTotal: 1e16,
         notify: () => ({ok: messages.at(-1).text.length <= 4_096}),
     });
     const response = await manualCheck();
